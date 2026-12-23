@@ -37,17 +37,32 @@ local function allServiceCollections(catalog)
 end
 
 --- The published collections the user is looking at, if any belong to this plugin.
+---
+--- The panel's selection can include other plugins' collections. Reconciling one of those
+--- would make an album for it, overwrite the identifier its own plugin recorded, and take that
+--- service's photo identifiers for ones from Photos.
 local function selectedCollections(catalog)
+    local owned = {}
+    for _, collection in ipairs(allServiceCollections(catalog)) do
+        owned[collection.localIdentifier] = true
+    end
+
     local collections = {}
+    local function consider(collection)
+        if owned[collection.localIdentifier] then
+            table.insert(collections, collection)
+        end
+    end
+
     for _, source in ipairs(catalog:getActiveSources()) do
         -- Sources can be strings for the special "all photographs" style views.
         if type(source) == 'table' and source.type then
             local kind = source:type()
             if kind == 'LrPublishedCollection' then
-                table.insert(collections, source)
+                consider(source)
             elseif kind == 'LrPublishedCollectionSet' then
                 for _, child in ipairs(Albums.allCollections(source)) do
-                    table.insert(collections, child)
+                    consider(child)
                 end
             end
         end

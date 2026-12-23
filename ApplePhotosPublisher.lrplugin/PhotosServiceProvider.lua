@@ -217,12 +217,17 @@ end
 --- @param progressScope LrProgressScope Active progress scope for cancellation and status
 --- @param renditionPhotos table Array of {rendition, photo, path, previousIdentifier, reuseIdentifier}
 --- @param context table {album, localCollectionId, index}
---- @return table Outcome with updates, repoints, superseded, forget and reused
+--- @return table Outcome with updates, repoints, superseded, forget, republish and reused
 --- @return table|nil The album the helper resolved, as {identifier, created}
 local function importPhotoBatch(progressScope, renditionPhotos, context)
     local batchPhotos = {}
-    for _, rp in ipairs(renditionPhotos) do
+    for i, rp in ipairs(renditionPhotos) do
+        -- Results are matched on this rather than on the path, which nothing guarantees is
+        -- unique. Two photos taking each other's result would record one's asset on the other
+        -- and delete the asset that was really theirs.
+        rp.id = tostring(i)
         table.insert(batchPhotos, {
+            id = rp.id,
             path = rp.path,
             previousIdentifier = rp.previousIdentifier,
             reuseIdentifier = rp.reuseIdentifier,
@@ -234,6 +239,7 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
         repoints = {},
         superseded = {},
         forget = {},
+        republish = {},
         reused = 0,
         published = 0,
     }
@@ -248,7 +254,7 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
 
     if batchResult.status == Importer.STATUS_SUCCESS then
         for _, rp in ipairs(renditionPhotos) do
-            local result = batchResult.results[rp.path]
+            local result = batchResult.results[rp.id]
 
             if result and result.status == 'success' then
                 rp.rendition:recordPublishedPhotoId(result.localIdentifier)
@@ -301,8 +307,13 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
                 if result and Importer.isReuseMissing(result) then
                     -- The asset the photo was keeping has been deleted in Photos. Forgetting
                     -- it means the next publish renders and imports instead of skipping the
-                    -- render on the strength of an identifier that leads nowhere.
+                    -- render on the strength of an identifier that leads nowhere. The other
+                    -- collections still name it and would offer it straight back, so they are
+                    -- marked as needing to republish, which they do.
                     table.insert(outcome.forget, rp.photo)
+                    for _, entry in ipairs(Albums.entries(context.index, rp.photo)) do
+                        table.insert(outcome.republish, entry.publishedPhoto)
+                    end
                 end
                 rp.rendition:uploadFailed(errorMsg)
                 logger:error('Failed to import photo: ' .. errorMsg)
@@ -401,10 +412,11 @@ function provider.processRenderedPhotos(functionContext, exportContext)
         local reuseIdentifier = reuseByPhoto[rendition.photo.localIdentifier]
         if reuseIdentifier then
             -- Nothing was rendered, so there is no file; the helper files the asset instead.
+            -- No path is sent either: a file found where this one would have been belongs to
+            -- some other photo.
             table.insert(renditions, {
                 rendition = rendition,
                 photo = rendition.photo,
-                path = rendition.destinationPath,
                 reuseIdentifier = reuseIdentifier,
             })
         else
@@ -462,6 +474,8 @@ function provider.processRenderedPhotos(functionContext, exportContext)
     if #outcome.forget > 0 then
         tryBookkeeping('forget assets that are no longer in Photos',
             Assets.forget, catalog, outcome.forget)
+        tryBookkeeping('mark the other collections for republishing',
+            Albums.markForRepublish, catalog, outcome.republish)
     end
     if #outcome.repoints > 0 then
         local repointed = tryBookkeeping('update the other collections',

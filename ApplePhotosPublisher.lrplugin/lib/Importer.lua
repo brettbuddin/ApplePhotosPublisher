@@ -167,7 +167,7 @@ local function optionalTag(builder, name, value)
 end
 
 --- Build manifest XML for a batch of photos
---- @param photos table Array of {path, previousIdentifier, reuseIdentifier} tables
+--- @param photos table Array of {id, path, previousIdentifier, reuseIdentifier} tables
 --- @param album table|nil {identifier, name} target album
 --- @return string XML string
 local function buildManifestXML(photos, album)
@@ -182,7 +182,8 @@ local function buildManifestXML(photos, album)
     builder:beginBlock('photos')
     for _, photo in ipairs(photos) do
         builder:beginBlock('photo')
-        builder:tag('path', photo.path)
+        optionalTag(builder, 'id', photo.id)
+        optionalTag(builder, 'path', photo.path)
         optionalTag(builder, 'previousIdentifier', photo.previousIdentifier)
         optionalTag(builder, 'reuseIdentifier', photo.reuseIdentifier)
         builder:endBlock()
@@ -229,9 +230,10 @@ end
 --- The trade-off is that we lose granular progress feedback (the progress bar
 --- can't update per-photo) in exchange for reliable imports.
 ---
---- @param photos table Array of {path, previousIdentifier, reuseIdentifier} tables
+--- @param photos table Array of {id, path, previousIdentifier, reuseIdentifier} tables. The path
+---     is left out for a reused photo, which has no rendered file.
 --- @param album table|nil {identifier, name} album to file the batch into
---- @return table Result table with status, results keyed by path, album, or errorCode/errorMessage
+--- @return table Result table with status, results keyed by id, album, or errorCode/errorMessage
 function M.importPhotos(photos, album)
     if #photos == 0 and not album then
         return {

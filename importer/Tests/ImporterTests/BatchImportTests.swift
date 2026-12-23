@@ -147,4 +147,44 @@ struct BatchImportTests {
         #expect(albums.count == 1)
         #expect(albums[0].elements(forName: "identifier").first?.stringValue == "alb-1")
     }
+
+    /// Two photos can arrive with one path, so each result has to carry its photo's own id.
+    @Test func resultsCarryTheManifestId() async throws {
+        let mock = MockPhotoLibrary()
+        mock.existingAssets = ["live-1", "live-2"]
+
+        let photos = [
+            ManifestPhoto(id: "1", path: "/tmp/same.jpg", reuseIdentifier: "live-1"),
+            ManifestPhoto(id: "2", path: "/tmp/same.jpg", reuseIdentifier: "live-2")
+        ]
+        let xml = await ImportCommand().executeBatchImport(
+            photoKit: mock, manifest: Manifest(album: nil, photos: photos))
+        let results = try #require(try parseResult(xml).elements(forName: "results").first)
+        let resultElements = results.elements(forName: "result")
+        #expect(resultElements.map { $0.attribute(forName: "id")?.stringValue } == ["1", "2"])
+        #expect(resultElements.map { $0.elements(forName: "localIdentifier").first?.stringValue }
+            == ["live-1", "live-2"])
+    }
+
+    /// A reused photo has no file, so it comes without a path. Anything else without one is
+    /// not a photo we can do anything with.
+    @Test func parsesIdsAndReusedPhotosWithoutAPath() async throws {
+        let xml = """
+        <manifest><photos>
+          <photo><id>1</id><reuseIdentifier>gone</reuseIdentifier></photo>
+          <photo><id>2</id><path>/tmp/a.jpg</path></photo>
+          <photo><id>3</id></photo>
+        </photos></manifest>
+        """
+        let manifest = try ImportCommand().parseManifestXML(try XMLDocument(xmlString: xml))
+        #expect(manifest.photos.map(\.id) == ["1", "2"])
+        #expect(manifest.photos.map(\.path) == ["", "/tmp/a.jpg"])
+
+        let mock = MockPhotoLibrary()
+        mock.existingAssets = []
+        let result = await ImportCommand().importSinglePhoto(
+            photoKit: mock, path: "", previousIdentifier: nil, reuseIdentifier: "gone")
+        #expect(result.errorCode == "REUSE_MISSING")
+        #expect(mock.importPhotoCalls.isEmpty)
+    }
 }

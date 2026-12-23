@@ -323,6 +323,27 @@ function M.syncIdentifiers(catalog, repoints)
     return #repoints
 end
 
+--- Mark published photos as needing to be republished.
+---
+--- For a photo whose asset has been deleted in Photos. Every collection publishing it still
+--- names that asset, and an unmarked one vouches for it, so the next publish would skip the
+--- render and fail in the same way for as long as the user kept trying.
+---
+--- @param catalog LrCatalog The active catalog
+--- @param publishedPhotos table Array of LrPublishedPhoto
+--- @return number How many were marked
+function M.markForRepublish(catalog, publishedPhotos)
+    if #publishedPhotos == 0 then
+        return 0
+    end
+    catalog:withWriteAccessDo('Mark photos to republish', function()
+        for _, publishedPhoto in ipairs(publishedPhotos) do
+            publishedPhoto:setEditedFlag(true)
+        end
+    end)
+    return #publishedPhotos
+end
+
 --- Name the collections a batch of re-points touched, with a count each.
 --- One line however many photos moved, which a line per photo would not be.
 --- @param repoints table Array of {name}
