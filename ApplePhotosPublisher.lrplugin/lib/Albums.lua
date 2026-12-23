@@ -292,7 +292,7 @@ end
 --- would then fail, and republishing it would restore no album memberships.
 ---
 --- @param catalog LrCatalog The active catalog
---- @param repoints table Array of {publishedPhoto, identifier, url, name}
+--- @param repoints table Array of {publishedPhoto, identifier, url, name, needsPublish}
 --- @return number How many collections were updated
 function M.syncIdentifiers(catalog, repoints)
     if #repoints == 0 then
@@ -315,8 +315,9 @@ function M.syncIdentifiers(catalog, repoints)
             -- These collections now reference the asset that was just published, and their
             -- albums already hold it because membership was restored onto it. They are
             -- current, so clear the flag the replacement set on the photo rather than
-            -- leaving them asking to republish work that is already done.
-            repoint.publishedPhoto:setEditedFlag(false)
+            -- leaving them asking to republish work that is already done. The exception is an
+            -- asset that inherited no memberships: publishing is what files it in their albums.
+            repoint.publishedPhoto:setEditedFlag(repoint.needsPublish == true)
         end
     end)
 

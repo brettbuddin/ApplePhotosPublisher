@@ -260,7 +260,22 @@ assert(inFirst.edited, 'the first collection has lost its copy too, so it needs 
 attempt = publish(second, { gone })[1]
 assert(not attempt.skipped and not attempt.failure, 'the second publish should import the photo')
 assert(library[attempt.recorded])
-assert(inFirst.remoteId == attempt.recorded and not inFirst.edited)
+assert(inFirst.remoteId == attempt.recorded)
+-- The dead asset had no memberships to pass on, so the first album is still missing the photo
+-- and has to keep asking to publish it.
+assert(inFirst.edited, 'the first album does not hold the new asset yet')
+attempt = publish(first, { gone })[1]
+assert(not attempt.failure and library[attempt.recorded])
+
+-- An ordinary republish passes memberships on, so there the flag is cleared.
+local usual = newPhoto('usual')
+library['usual'] = true
+local usualFirst, usualSecond = newPublishedPhoto(usual, 'usual'), newPublishedPhoto(usual, 'usual')
+usualFirst.edited, usualSecond.edited = true, true
+local third = newCollection('Third', { usualFirst }, 'third-album')
+newCatalog({ third, newCollection('Fourth', { usualSecond }, 'fourth-album') })
+attempt = publish(third, { usual })[1]
+assert(usualSecond.remoteId == attempt.recorded and not usualSecond.edited)
 print('PASS: a photo deleted in Photos imports again on the next publish')
 
 -- Reconcile only touches this plugin's collections, whatever is selected in the panel.

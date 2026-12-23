@@ -272,6 +272,10 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
                     table.insert(outcome.superseded, remoteId)
                 end
 
+                -- A photo with no asset of its own had nothing for the import to inherit album
+                -- memberships from, so the other collections' albums do not hold the new asset.
+                local albumsMissIt = Assets.identifier(rp.photo) == nil
+
                 -- The other collections publishing this photo are told about the asset
                 -- before it is deleted out from under them.
                 for _, entry in ipairs(Albums.staleEntries(
@@ -281,6 +285,7 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
                         identifier = result.localIdentifier,
                         url = result.url,
                         name = entry.collection:getName(),
+                        needsPublish = albumsMissIt,
                     })
                 end
 
