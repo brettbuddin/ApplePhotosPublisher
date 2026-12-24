@@ -83,7 +83,13 @@ What follows from keying on the photo instead:
   twice, where it used to import twice and delete the first copy.
 - Supersession. A publish deletes every asset the plugin held for the photo apart from the one
   it now has, taken from both the photo and its collections. A collection that had drifted onto
-  its own copy loses it here.
+  its own copy loses it here. The version just replaced is kept when any of its albums or its
+  favorite status could not be put on the new asset, since it is the only record of them, and
+  the user is told which photos and albums. The plugin does not track it after that.
+- Leftovers. A superseded asset whose deletion is refused or fails is no longer named by
+  anything, so its identifier goes into the catalog property `leftoverCopies`. The next publish
+  that replaces an asset, or the next reconcile, deletes it along with the rest. One that a
+  collection names again, as undoing a publish can cause, is left alone.
 - Re-pointing. Every other collection publishing the photo is set to the new identifier and has
   its edited flag cleared, in one transaction for the whole batch, before the assets they were
   holding are deleted.
@@ -129,7 +135,7 @@ imports the batch and sets membership in one invocation.
 6. Write the catalog: the asset onto each photo, the new identifier out to the other
    collections, then delete the superseded assets. One transaction each, and none of them able
    to abort the publish, because stopping before the deletes leaves duplicates in Photos with
-   nothing left to remember them by.
+   nothing left to remember them by. Deletes that were refused or failed are recorded.
 
 ### Lifecycle callbacks to implement
 

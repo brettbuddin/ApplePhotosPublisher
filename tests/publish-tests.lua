@@ -12,8 +12,12 @@ _PLUGIN = { id = 'org.buddin.lrphotossync', path = '/plugin' }
 
 local catalog
 local dialogs = {}
+local dialogText
 modules.LrApplication = { activeCatalog = function() return catalog end }
-modules.LrDialogs = { message = function(title) table.insert(dialogs, title) end }
+modules.LrDialogs = { message = function(title, text)
+    table.insert(dialogs, title)
+    dialogText = text
+end }
 modules.LrErrors = { throwUserError = function(message) error(message, 0) end }
 modules.LrTasks = { pcall = pcall, startAsyncTask = function(fn) fn() end }
 modules.LrFunctionContext = { callWithContext = function(_, fn) fn() end }
@@ -71,6 +75,8 @@ local library = {}
 local commands = {}
 local albums = {}
 local imported = 0
+local restoreFailure = '' -- extra XML on each imported photo's result
+local deleteFailure -- error code deletions fail with
 
 local function childText(node, name)
     for _, child in ipairs(node.children) do
@@ -99,7 +105,7 @@ local function runImport(manifestPath)
                     library[identifier] = true
                 end
                 body = '<status>success</status><localIdentifier>' .. identifier
-                    .. '</localIdentifier><url>photos:x</url>'
+                    .. '</localIdentifier><url>photos:x</url>' .. (reuse and '' or restoreFailure)
             end
             table.insert(results, '<result id="' .. childText(photo, 'id') .. '" path="'
                 .. (path or '') .. '">' .. body .. '</result>')
@@ -117,6 +123,9 @@ modulesByPath['lib/Shell'] = {
         local xml
         if arguments[1] == 'import' then
             xml = runImport(arguments[3])
+        elseif arguments[1] == 'delete' and deleteFailure then
+            xml = '<deleteResult><status>error</status><errorCode>' .. deleteFailure
+                .. '</errorCode></deleteResult>'
         elseif arguments[1] == 'delete' then
             for i = 2, #arguments do library[arguments[i]] = nil end
             xml = '<deleteResult><status>success</status></deleteResult>'
@@ -151,6 +160,7 @@ end
 
 local function newPhoto(identifier)
     local photo = { localIdentifier = newId(), properties = { photosLocalIdentifier = identifier } }
+    function photo:getFormattedMetadata() return 'IMG_' .. self.localIdentifier end
     function photo:getPropertyForPlugin(_, key) return self.properties[key] end
     function photo:setPropertyForPlugin(_, key, value) self.properties[key] = value end
     return photo
@@ -189,6 +199,8 @@ local function newCatalog(collections, activeSources)
             if collection.localIdentifier == id then return collection end
         end
     end
+    function catalog:getPropertyForPlugin(_, key) return self[key] end
+    function catalog:setPropertyForPlugin(_, key, value) self[key] = value end
     function catalog:getActiveSources() return activeSources or {} end
     function catalog:withWriteAccessDo(_, fn) fn() end
     function catalog:withPrivateWriteAccessDo(fn) fn() end
@@ -345,3 +357,67 @@ albums = {}
 assert(modulesByPath['lib/Albums'].reconcile(broken).status == 'success')
 assert(driftedRow.remoteId == 'current' and not library.older)
 print('PASS: an album deleted in Photos is made again, and failures strand nothing')
+
+-- An album or favorite that did not reach the new copy is only recorded by the old one, so the
+-- old one stays and the user is told.
+library = { old = true, drift = true }
+local trip = newPhoto('old')
+local tripRow, otherRow = newPublishedPhoto(trip, 'old'), newPublishedPhoto(trip, 'drift')
+local plainRow = newPublishedPhoto(trip, 'old')
+tripRow.edited, otherRow.edited, plainRow.edited = true, true, true
+local tripCollection = newCollection('Trip', { tripRow }, 'trip-album')
+newCatalog({ tripCollection, newCollection('Best', { otherRow }, 'best-album/L0/040'),
+    newCollection('Plain', { plainRow }, 'plain-album') })
+restoreFailure = '<favoriteFailed>true</favoriteFailed><albumsFailed><album>'
+    .. '<identifier>best-album/L0/040</identifier><title>Best</title></album></albumsFailed>'
+dialogs = {}
+attempt = publish(tripCollection, { trip })[1]
+assert(not attempt.failure and Assets.identifier(trip) == attempt.recorded)
+assert(library.old, 'the old copy is the only record of what was lost')
+assert(not library.drift, 'a copy nothing was read from still goes')
+assert(#dialogs == 1 and dialogs[1] == 'Some albums or favorites were not restored')
+assert(dialogText:find('IMG_' .. trip.localIdentifier .. ': album "Best", favorite', 1, true), dialogText)
+assert(otherRow.edited, 'publishing Best is what puts the photo in its album')
+assert(not plainRow.edited, 'the album that did take it has nothing to publish')
+restoreFailure = ''
+print('PASS: an old copy is kept when its albums or favorite were not restored')
+
+-- A copy whose deletion is refused is offered again, not forgotten.
+library = { one = true, two = true }
+local p1, p2 = newPhoto('one'), newPhoto('two')
+local row1, row2 = newPublishedPhoto(p1, 'one'), newPublishedPhoto(p2, 'two')
+row1.edited, row2.edited = true, true
+local pair = newCollection('Pair', { row1, row2 }, 'pair-album')
+newCatalog({ pair })
+dialogs = {}
+deleteFailure = 'USER_CANCELLED'
+row1.remoteId = publish(pair, { p1 })[1].recorded
+assert(library.one and catalog.leftoverCopies == 'one')
+assert(#dialogs == 0, 'the user knows what they refused')
+deleteFailure = 'DELETE_FAILED'
+row2.remoteId = publish(pair, { p2 })[1].recorded
+assert(library.two and catalog.leftoverCopies == 'two one', catalog.leftoverCopies)
+assert(dialogs[1] == 'Old copies are still in Photos')
+deleteFailure = nil
+
+-- Undoing a publish makes a collection name an old copy again, which must then be left alone.
+local newer = row2.remoteId
+catalog.leftoverCopies = 'spare two'
+library.spare, library.two = true, true
+row2.remoteId = 'two'
+modulesByPath['lib/Leftovers'].delete(catalog, modulesByPath['lib/Albums'].buildIndex(catalog), {})
+assert(not library.spare and library.two and catalog.leftoverCopies == 'two')
+row2.remoteId = newer
+row1.edited = true
+row1.remoteId = publish(pair, { p1 })[1].recorded
+assert(not library.two and catalog.leftoverCopies == nil, 'the next publish clears it up')
+
+-- Reconciling clears them up too, and says so when it cannot.
+catalog.leftoverCopies, library.spare = 'spare', true
+deleteFailure = 'USER_CANCELLED'
+dofile(ROOT .. 'ReconcileAlbums.lua')
+assert(library.spare and dialogText:find('1 old copy is still in Photos', 1, true), dialogText)
+deleteFailure = nil
+dofile(ROOT .. 'ReconcileAlbums.lua')
+assert(not library.spare and catalog.leftoverCopies == nil)
+print('PASS: a copy that could not be deleted is offered again')

@@ -254,6 +254,8 @@ final class PhotoKitAccessor: PhotoLibrary, @unchecked Sendable {
         guard let album = await fetchAlbum(withIdentifier: albumIdentifier) else {
             throw PhotoKitError.albumNotFound(identifier: albumIdentifier)
         }
+        // Without this an album that takes no photos looks like a successful add.
+        try require(album, .addContent, "adding photos")
 
         do {
             try await PHPhotoLibrary.shared().performChanges {

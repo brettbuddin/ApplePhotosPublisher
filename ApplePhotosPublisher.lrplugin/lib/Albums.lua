@@ -16,6 +16,7 @@
 local pluginLoad = require 'PluginModuleLoader'
 local Assets = pluginLoad 'lib/Assets'
 local Importer = pluginLoad 'lib/Importer'
+local Leftovers = pluginLoad 'lib/Leftovers'
 local logger = pluginLoad 'lib/Logger'
 
 local M = {}
@@ -495,8 +496,7 @@ function M.reconcile(collection)
     -- Last, and only once the album is right: a failure before this point leaves assets that
     -- something can still be pointed back at.
     if #superseded > 0 then
-        logger:info('Deleting ' .. #superseded .. ' superseded assets')
-        local deleted = Importer.deletePhotos(superseded)
+        local deleted = Leftovers.delete(catalog, index, superseded)
         if deleted.status ~= Importer.STATUS_SUCCESS then
             return deleted
         end

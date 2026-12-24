@@ -23,6 +23,7 @@ local LrTasks = import 'LrTasks'
 local pluginLoad = require 'PluginModuleLoader'
 local Albums = pluginLoad 'lib/Albums'
 local Importer = pluginLoad 'lib/Importer'
+local Leftovers = pluginLoad 'lib/Leftovers'
 local logger = pluginLoad 'lib/Logger'
 
 --- Every collection this plugin publishes, across all of its services.
@@ -124,7 +125,20 @@ LrTasks.startAsyncTask(function()
             end
         end
 
-        if reconciled == 0 and skipped > 0 and #failures == 0 then
+        -- Old copies an earlier publish could not delete. Not after a failure, which may have
+        -- been the user refusing this same question a moment ago.
+        local remaining = 0
+        if #failures == 0 and #Leftovers.list(catalog) > 0 then
+            local result = Leftovers.delete(catalog, Albums.buildIndex(catalog), {})
+            deleted = deleted + (result.deletedCount or 0)
+            remaining = result.remaining
+            if remaining > 0 and not Importer.isUserCancelled(result) then
+                table.insert(failures, 'Old copies: '
+                    .. (result.errorMessage or result.errorCode or 'Unknown error'))
+            end
+        end
+
+        if reconciled == 0 and skipped > 0 and #failures == 0 and deleted + remaining == 0 then
             LrDialogs.message('Nothing to reconcile',
                 'The Apple Photos collection has no album of its own, so there is nothing to '
                 .. 'bring back in line. Select an album you added instead.', 'info')
@@ -140,6 +154,12 @@ LrTasks.startAsyncTask(function()
         if deleted > 0 then
             summary = summary .. '\n\nDeleted ' .. counted(deleted, 'copy', 'copies')
                 .. ' nothing publishes any more.'
+        end
+
+        if remaining > 0 then
+            summary = summary .. '\n\n' .. counted(remaining, 'old copy is', 'old copies are')
+                .. ' still in Photos. Reconcile again to delete '
+                .. (remaining == 1 and 'it.' or 'them.')
         end
 
         if #failures == 0 then

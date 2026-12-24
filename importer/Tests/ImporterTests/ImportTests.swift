@@ -111,6 +111,7 @@ struct ImportTests {
         )
         #expect(result.status == "success")
         #expect(result.favoriteRestored == false)
+        #expect(result.favoriteFailed)
     }
 
     @Test func albumRestoreFailureStillSucceeds() async throws {
@@ -131,6 +132,33 @@ struct ImportTests {
         )
         #expect(result.status == "success")
         #expect(result.albumsRestored.isEmpty)
+        #expect(result.albumsFailed.map(\.uuid) == ["alb-1"])
+        #expect(!result.favoriteFailed)
+    }
+
+    @Test func batchReportsEachAlbumThatRefusedThePhotoOnce() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test-\(UUID()).jpg")
+        try Data([0xFF, 0xD8]).write(to: tmp)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let mock = MockPhotoLibrary()
+        mock.importPhotoReturn = "new-id"
+        mock.collectionTitles = ["target": "Target"]
+        mock.albumsToReturn = [
+            AlbumMembership(uuid: "target", title: "Target"),
+            AlbumMembership(uuid: "alb-1", title: "Trip")
+        ]
+        mock.addAssetError = NSError(domain: "test", code: 1)
+
+        let manifest = Manifest(
+            album: ManifestAlbum(identifier: "target", name: "Target"),
+            photos: [ManifestPhoto(id: "1", path: tmp.path, previousIdentifier: "prev-id")])
+        let xml = await ImportCommand().executeBatchImport(photoKit: mock, manifest: manifest)
+
+        let doc = try XMLDocument(data: Data(xml.utf8))
+        let failed = try doc.nodes(forXPath: "//albumsFailed/album/identifier").compactMap(\.stringValue)
+        #expect(failed == ["alb-1", "target"])
+        #expect(!xml.contains("favoriteFailed"))
     }
 
     @Test func importFailure() async throws {
