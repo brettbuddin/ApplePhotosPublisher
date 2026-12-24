@@ -6,7 +6,13 @@ import Foundation
 /// Each entry represents a photo to import, optionally referencing a previously
 /// published photo whose album memberships and favorite status should be preserved.
 struct ManifestPhoto {
-    /// File system path to the rendered photo to import.
+    /// The plugin's name for this photo within the batch, echoed back on its result.
+    ///
+    /// Paths are not guaranteed to be unique, so they cannot say whose result is whose.
+    let id: String?
+
+    /// File system path to the rendered photo to import, empty when nothing was rendered
+    /// because ``reuseIdentifier`` names an asset to keep.
     let path: String
 
     /// Local identifier of the previously published version of this photo, if any.
@@ -22,7 +28,11 @@ struct ManifestPhoto {
     /// avoids replacing an asset that other collections still reference.
     let reuseIdentifier: String?
 
-    init(path: String, previousIdentifier: String? = nil, reuseIdentifier: String? = nil) {
+    init(
+        id: String? = nil, path: String,
+        previousIdentifier: String? = nil, reuseIdentifier: String? = nil
+    ) {
+        self.id = id
         self.path = path
         self.previousIdentifier = previousIdentifier
         self.reuseIdentifier = reuseIdentifier
@@ -104,14 +114,15 @@ struct ImportCommand: AsyncParsableCommand {
 
         var photos: [ManifestPhoto] = []
         for photoElement in photosElement.elements(forName: "photo") {
-            guard let pathElement = photoElement.elements(forName: "path").first,
-                  let path = pathElement.stringValue, !path.isEmpty else {
-                continue
-            }
+            let path = nonEmpty(photoElement, "path")
+            let reuseIdentifier = nonEmpty(photoElement, "reuseIdentifier")
+            // Only a photo keeping its asset can do without a file.
+            guard path != nil || reuseIdentifier != nil else { continue }
             photos.append(ManifestPhoto(
-                path: path,
+                id: nonEmpty(photoElement, "id"),
+                path: path ?? "",
                 previousIdentifier: nonEmpty(photoElement, "previousIdentifier"),
-                reuseIdentifier: nonEmpty(photoElement, "reuseIdentifier")
+                reuseIdentifier: reuseIdentifier
             ))
         }
         return photos
@@ -189,12 +200,14 @@ struct ImportCommand: AsyncParsableCommand {
         // Process each photo
         var results: [SingleImportResult] = []
         for photo in manifest.photos {
-            results.append(await importSinglePhoto(
+            var result = await importSinglePhoto(
                 photoKit: photoKit,
                 path: photo.path,
                 previousIdentifier: photo.previousIdentifier,
                 reuseIdentifier: photo.reuseIdentifier
-            ))
+            )
+            result.id = photo.id
+            results.append(result)
         }
 
         if let album {
@@ -268,7 +281,7 @@ struct ImportCommand: AsyncParsableCommand {
             }
             // The asset was there when the render was skipped on the strength of it. Say so
             // plainly rather than reporting the missing file, which is a consequence.
-            if !FileManager.default.fileExists(atPath: path) {
+            if path.isEmpty || !FileManager.default.fileExists(atPath: path) {
                 return .error(
                     path: path, code: "REUSE_MISSING",
                     message: "The copy of this photo in Photos has been deleted. "

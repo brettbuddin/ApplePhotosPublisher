@@ -101,7 +101,11 @@ its master's asset with it.
 
 Reuse skips the render on the strength of an identifier. If that asset was deleted in Photos in
 the meantime, there is no file to fall back to, so the helper reports `REUSE_MISSING`, the photo
-fails, and the plugin forgets the identifier. The next publish renders and imports it. This is
+fails, and the plugin forgets the identifier and marks the photo for republish in every collection
+publishing it. Forgetting alone is not enough: the other collections still name the dead asset and
+would offer it for reuse again. The next publish renders and imports it. The other collections stay
+marked until they are published too, since the new asset had no album memberships to inherit and
+only publishing files it in their albums. This is
 reachable by deleting a photo in Photos and then adding it to another collection in Lightroom.
 
 ## Lightroom side

@@ -8,7 +8,7 @@
         local XML = pluginLoad 'lib/XML'
         local result = XML.parseBatchImportResult(xmlString)
         if result.status == 'success' then
-            -- result.results[path].localIdentifier, result.results[path].albumsRestored
+            -- result.results[id].localIdentifier, result.results[id].albumsRestored
         else
             -- result.errorCode, result.errorMessage
         end
@@ -98,7 +98,7 @@ end
 
 --- Parse a batch import result XML response
 --- @param xml string The XML response from the batch import command
---- @return table Parsed result with status, results table keyed by path, or errorCode/errorMessage
+--- @return table Parsed result with status, results table keyed by photo id, or errorCode/errorMessage
 function M.parseBatchImportResult(xml)
     local result = {}
 
@@ -120,9 +120,9 @@ function M.parseBatchImportResult(xml)
             for i = 1, resultCount do
                 local resultNode = resultsNode:childAtIndex(i)
                 if resultNode and resultNode:type() == 'element' and resultNode:name() == 'result' then
-                    -- Get path from attribute (attributes returns table with {value, namespace, name})
+                    -- Get the photo's id from attribute (attributes returns table with {value, namespace, name})
                     local attrs = resultNode:attributes()
-                    local path = attrs.path and attrs.path.value
+                    local id = attrs.id and attrs.id.value
 
                     local singleResult = {
                         status = getChildText(resultNode, 'status'),
@@ -138,8 +138,8 @@ function M.parseBatchImportResult(xml)
                         singleResult.errorMessage = getChildText(resultNode, 'errorMessage')
                     end
 
-                    if path then
-                        result.results[path] = singleResult
+                    if id then
+                        result.results[id] = singleResult
                     end
                 end
             end
