@@ -120,6 +120,7 @@ local function runImport(manifestPath)
                 end
                 body = '<status>success</status><localIdentifier>' .. identifier
                     .. '</localIdentifier><url>photos:x</url>'
+                    .. (reuse and '<reused>true</reused>' or '')
                     .. (restored ~= '' and '<albumsRestored>' .. restored .. '</albumsRestored>' or '')
             end
             table.insert(results, '<result id="' .. childText(photo, 'id') .. '" path="'
@@ -349,6 +350,22 @@ do
     assert(inDefault.edited, 'marked so that the next publish stops reusing the dead asset')
     local copy = publish(added, { lost })[1]
     assert(inDefault.remoteId == copy.recorded and not inDefault.edited)
+end
+
+-- A reused asset is not replaced, so the helper reports nothing about the albums it is in. A
+-- collection that only named an older identifier is re-pointed and otherwise left as it was.
+do
+    library = { ['kept'] = true }
+    memberships = { ['kept'] = { ['one-album'] = true, ['two-album'] = true } }
+    local photo = newPhoto('kept')
+    local inTwo = newPublishedPhoto(photo, 'older')
+    local one = newCollection('One', { newPublishedPhoto(photo, 'kept') }, 'one-album')
+    local two = newCollection('Two', { inTwo }, 'two-album')
+    local three = newCollection('Three', {}, 'three-album')
+    newCatalog({ one, two, three })
+    local copy = publish(three, { photo })[1]
+    assert(copy.skipped and copy.recorded == 'kept')
+    assert(inTwo.remoteId == 'kept' and not inTwo.edited, 'its album already holds the asset')
 end
 print('PASS: only the albums that got the new asset stop asking to publish')
 
