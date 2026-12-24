@@ -79,6 +79,8 @@ local albums = {}
 local imported = 0
 local restoreFailure = '' -- extra XML on each imported photo's result
 local deleteFailure -- error code deletions fail with
+local duringDelete -- what else happens while a deletion waits on Photos and the user
+local logLines = {}
 
 local function childText(node, name)
     for _, child in ipairs(node.children) do
@@ -139,11 +141,15 @@ local function runImport(manifestPath)
 end
 
 local modulesByPath = {}
-modulesByPath['lib/Logger'] = { info = function() end, error = function() end }
+modulesByPath['lib/Logger'] = {
+    info = function(_, line) table.insert(logLines, line) end,
+    error = function(_, line) table.insert(logLines, line) end,
+}
 modulesByPath['lib/Shell'] = {
     executeAppWithOutput = function(_, arguments)
         table.insert(commands, table.concat(arguments, ' '))
         local xml
+        if arguments[1] == 'delete' and duringDelete then duringDelete() end
         if arguments[1] == 'import' then
             xml = runImport(arguments[3])
         elseif arguments[1] == 'delete' and deleteFailure then
@@ -236,7 +242,16 @@ local function newCatalog(collections, activeSources)
     function catalog:setPropertyForPlugin(_, key, value) self[key] = value end
     function catalog:getActiveSources() return activeSources or {} end
     function catalog:withWriteAccessDo(_, fn) fn() end
-    function catalog:withPrivateWriteAccessDo(fn) fn() end
+    -- As the SDK has it: a busy catalog raises unless the call says how long to wait, and a
+    -- wait that runs out returns 'aborted' without running anything.
+    function catalog:withPrivateWriteAccessDo(fn, timeoutParams)
+        if self.busy and not (timeoutParams and timeoutParams.timeout) then
+            error('blocked by another write access call')
+        end
+        if self.busy == 'for good' then return 'aborted' end
+        fn()
+        return 'executed'
+    end
     for _, collection in ipairs(collections) do collection.catalog = catalog end
     commands = {}
 end
@@ -635,3 +650,66 @@ deleteFailure = nil
 dofile(ROOT .. 'ReconcileAlbums.lua')
 assert(not library.spare and catalog.leftoverCopies == nil)
 print('PASS: a copy that could not be deleted is offered again')
+
+-- Photos on another library has none of the recorded copies, which must not pass for their
+-- having been deleted.
+local Leftovers, Albums = modulesByPath['lib/Leftovers'], modulesByPath['lib/Albums']
+local here, there = newPhoto('here'), newPhoto('there')
+local hereRow = newPublishedPhoto(here, 'here')
+local settled = newCollection('Settled', { hereRow, newPublishedPhoto(there, 'there') },
+    'settled-album')
+newCatalog({ settled })
+catalog.leftoverCopies = 'stray'
+library = {}
+local swept = Leftovers.delete(catalog, Albums.buildIndex(catalog), {})
+assert(swept.status == 'success' and swept.remaining == 0)
+assert(#commands == 1 and commands[1] == 'recognize here there', 'nothing was asked to go')
+assert(catalog.leftoverCopies == 'stray', 'still recorded for when Photos is switched back')
+hereRow.edited = true
+publish(settled, { here })
+assert(catalog.leftoverCopies == 'stray', 'a publish there does not forget it either')
+
+-- Back on the library they are in, a copy the user deleted themselves has gone.
+library = { here = true, there = true }
+Leftovers.delete(catalog, Albums.buildIndex(catalog), {})
+assert(catalog.leftoverCopies == nil)
+print('PASS: copies are not forgotten while Photos is on another library')
+
+-- Deleting waits on Photos and on the user, and another publish can record a copy of its own
+-- in that time. Neither may write over the other.
+local index = Albums.buildIndex(catalog)
+library.a1, library.b1 = true, true
+deleteFailure = 'USER_CANCELLED'
+duringDelete = function() catalog.leftoverCopies = 'b1' end
+Leftovers.delete(catalog, index, { 'a1' })
+assert(catalog.leftoverCopies == 'a1 b1', tostring(catalog.leftoverCopies))
+deleteFailure = nil
+duringDelete = function() catalog.leftoverCopies = catalog.leftoverCopies .. ' c1' end
+Leftovers.delete(catalog, index, {})
+assert(not library.a1 and not library.b1)
+assert(catalog.leftoverCopies == 'c1', tostring(catalog.leftoverCopies))
+duringDelete = nil
+
+-- A list that could not be read is not an empty one to write over.
+local read, failures = catalog.getPropertyForPlugin, 1
+function catalog:getPropertyForPlugin(...)
+    failures = failures - 1
+    if failures >= 0 then error('the catalog is busy') end
+    return read(self, ...)
+end
+deleteFailure = 'DELETE_FAILED'
+Leftovers.delete(catalog, index, { 'd1' })
+assert(catalog.leftoverCopies == 'd1 c1', tostring(catalog.leftoverCopies))
+catalog.getPropertyForPlugin = read
+
+-- The catalog is often busy as a publish ends, so the record waits for it, and the log names
+-- the copies when the wait runs out.
+catalog.leftoverCopies, catalog.busy = nil, true
+Leftovers.delete(catalog, index, { 'e1' })
+assert(catalog.leftoverCopies == 'e1', 'recorded once the catalog was free')
+catalog.busy, logLines = 'for good', {}
+Leftovers.delete(catalog, index, { 'f1' })
+assert(table.concat(logLines, '\n'):find('(f1 e1 were not deleted): aborted', 1, true),
+    table.concat(logLines, '\n'))
+catalog.busy, deleteFailure = nil, nil
+print('PASS: the record of old copies survives overlapping, failed and delayed writes')

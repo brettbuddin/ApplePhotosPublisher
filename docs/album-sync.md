@@ -89,7 +89,11 @@ What follows from keying on the photo instead:
 - Leftovers. A superseded asset whose deletion is refused or fails is no longer named by
   anything, so its identifier goes into the catalog property `leftoverCopies`. The next publish
   that replaces an asset, or the next reconcile, deletes it along with the rest. One that a
-  collection names again, as undoing a publish can cause, is left alone.
+  collection names again, as undoing a publish can cause, is left alone. The list is read
+  again and merged inside the write that changes it, because a deletion waits on the user and
+  another publish can record copies of its own meanwhile. The helper counts an asset Photos
+  does not have as deleted, so recorded copies are only offered once Photos passes the library
+  check described under Self-healing. On another library they would all be forgotten.
 - Re-pointing. Every other collection publishing the photo is set to the new identifier, in one
   transaction for the whole batch, before the assets they were holding are deleted. Its edited
   flag is cleared when its album got the new asset, which the helper reports as a restored
@@ -377,7 +381,7 @@ either way.
 `album sync` is the reconcile path: it sets membership to exactly the assets listed.
 
 `recognize` changes nothing. It reports whether Photos holds at least half of the photos named,
-which is how reconcile tells the library it publishes to from another one.
+which is how the plugin tells the library it publishes to from another one.
 
 Removal needs at most two launches: `album remove` for the memberships, then the existing
 `delete` for orphaned assets. Only the second prompts.
@@ -424,8 +428,13 @@ album back. Otherwise reconcile fails for that collection and the run stops, sin
 would be the same for every collection after it. The message covers both causes: a different
 library, or photos deleted in Photos.
 
-A run with no album to make again never asks. Publishing does not make this check either. It
-still makes a missing album again, as described above.
+A run with no album to make again never asks. Publishing does not make this check before it
+makes a missing album again, as described above.
+
+Old copies recorded as left to delete get the same test before they are offered, by a publish
+as well as by reconcile, against up to 100 of the assets the collections name. A failure there
+is not reported: the copies stay recorded and nothing is deleted for them until Photos is back
+on the library they are in.
 
 Reconcile is the repair for identifiers as well as membership. It sets the album to the assets
 its photos have, points every collection that drifted at the asset its photo holds, adopts a
