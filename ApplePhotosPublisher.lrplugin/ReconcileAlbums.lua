@@ -102,6 +102,8 @@ LrTasks.startAsyncTask(function()
         local failures = {}
         local reconciled, skipped, repointed, deleted = 0, 0, 0, 0
         local recreated = 0
+        -- Set by a failure that asking Photos to delete anything more would only repeat.
+        local refused = false
         -- Shared by every collection, so Photos is asked which library it is on only once.
         local run = {}
         for _, collection in ipairs(collections) do
@@ -127,15 +129,18 @@ LrTasks.startAsyncTask(function()
                     -- Access is missing for all of them, or Photos is on another library
                     -- for all of them, so stop rather than repeat the same failure once per
                     -- collection.
+                    refused = true
                     break
                 end
+                refused = refused or Importer.isUserCancelled(result)
             end
         end
 
-        -- Old copies an earlier publish could not delete. Not after a failure, which may have
-        -- been the user refusing this same question a moment ago.
+        -- Old copies an earlier publish could not delete. Not after the user refused a
+        -- deletion, which was this same question a moment ago, nor when Photos cannot be
+        -- changed or is on another library. Any other failure is no reason to leave them.
         local remaining = 0
-        if #failures == 0 and #Leftovers.list(catalog) > 0 then
+        if not refused and #Leftovers.list(catalog) > 0 then
             local result = Leftovers.delete(catalog, Albums.buildIndex(catalog), {})
             deleted = deleted + (result.deletedCount or 0)
             remaining = result.remaining
