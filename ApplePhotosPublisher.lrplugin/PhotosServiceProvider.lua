@@ -94,6 +94,32 @@ local function addIdentifier(list, value)
     end
 end
 
+--- Whether another collection's album holds the asset a photo has just been given.
+---
+--- A new asset is filed into the album being published and into every album its predecessor
+--- was in, and the helper reports the latter. A collection whose album is not among them has
+--- nothing in Photos to show for the photo, however current its identifier now is. That is
+--- every other collection when the predecessor had been deleted, and it is still one of them
+--- after the first of several has republished.
+---
+--- @param result table A successful per-photo result from the helper, for an imported photo
+--- @param collection LrPublishedCollection Another collection publishing the photo
+--- @return boolean
+local function albumHolds(result, collection)
+    local uuid = Albums.albumUuid(collection:getRemoteId())
+    if not uuid or Albums.isDefaultCollection(collection) then
+        -- No album to be missing from: the default collection never has one, and a collection
+        -- published before albums existed has its album filled by Reconcile.
+        return true
+    end
+    for _, album in ipairs(result.albumsRestored or {}) do
+        if Albums.albumUuid(album.identifier) == uuid then
+            return true
+        end
+    end
+    return false
+end
+
 --- Lightroom publish/export service provider table.
 --- @class PhotosServiceProvider
 local provider = {}
@@ -221,11 +247,12 @@ end
 --- @return table|nil The album the helper resolved, as {identifier, created}
 local function importPhotoBatch(progressScope, renditionPhotos, context)
     local batchPhotos = {}
-    for i, rp in ipairs(renditionPhotos) do
-        -- Results are matched on this rather than on the path, which nothing guarantees is
+    for _, rp in ipairs(renditionPhotos) do
+        -- Results are matched on Lightroom's identifier for the photo, the same key the index
+        -- and the reuse decision use, rather than on the path, which nothing guarantees is
         -- unique. Two photos taking each other's result would record one's asset on the other
         -- and delete the asset that was really theirs.
-        rp.id = tostring(i)
+        rp.id = tostring(rp.photo.localIdentifier)
         table.insert(batchPhotos, {
             id = rp.id,
             path = rp.path,
@@ -272,12 +299,10 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
                     table.insert(outcome.superseded, remoteId)
                 end
 
-                -- A photo with no asset of its own had nothing for the import to inherit album
-                -- memberships from, so the other collections' albums do not hold the new asset.
-                local albumsMissIt = Assets.identifier(rp.photo) == nil
-
                 -- The other collections publishing this photo are told about the asset
-                -- before it is deleted out from under them.
+                -- before it is deleted out from under them. One whose album did not get the
+                -- asset keeps asking to publish, since that is what files it there. A reused
+                -- asset is where it was, so no album has lost it and none is asked to.
                 for _, entry in ipairs(Albums.staleEntries(
                     context.index, rp.photo, result.localIdentifier, context.localCollectionId)) do
                     table.insert(outcome.repoints, {
@@ -285,7 +310,8 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
                         identifier = result.localIdentifier,
                         url = result.url,
                         name = entry.collection:getName(),
-                        needsPublish = albumsMissIt,
+                        needsPublish = not result.reused
+                            and not albumHolds(result, entry.collection),
                     })
                 end
 
