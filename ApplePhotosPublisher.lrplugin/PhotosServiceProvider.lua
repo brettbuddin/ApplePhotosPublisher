@@ -14,11 +14,15 @@ local pluginLoad = require 'PluginModuleLoader'
 local Albums = pluginLoad 'lib/Albums'
 local Assets = pluginLoad 'lib/Assets'
 local Importer = pluginLoad 'lib/Importer'
+local Leftovers = pluginLoad 'lib/Leftovers'
 local Shell = pluginLoad 'lib/Shell'
 local logger = pluginLoad 'lib/Logger'
 
 --- Title of the dialog shown when Photos library access is missing.
 local AUTHORIZATION_DIALOG_TITLE = 'Apple Photos Publisher for Lightroom Classic needs Full Access to Photos'
+
+--- How many photos a dialog lists before pointing at the log.
+local MAX_REPORTED_PHOTOS = 10
 
 --- Tell the user that Photos library access is missing and how to fix it.
 --- The importer's message names the current setting (Limited Access, no
@@ -205,6 +209,34 @@ function provider.metadataThatTriggersRepublish(publishSettings)
     }
 end
 
+--- Name what a published photo should have in Photos and does not.
+--- @param result table A successful per-photo result from the helper
+--- @return string|nil Such as 'album "Trip", favorite', or nil when nothing is missing
+local function describeMissing(result)
+    local parts = {}
+    for _, album in ipairs(result.albumsFailed) do
+        table.insert(parts, 'album "' .. (album.title or 'Untitled') .. '"')
+    end
+    if result.favoriteFailed then
+        table.insert(parts, 'favorite')
+    end
+    return #parts > 0 and table.concat(parts, ', ') or nil
+end
+
+--- Whether a photo could not be put in this collection's album.
+--- @param result table A successful per-photo result from the helper
+--- @param collection LrPublishedCollection
+--- @return boolean
+local function failedAlbum(result, collection)
+    local uuid = Albums.albumUuid(collection:getRemoteId())
+    for _, album in ipairs(result.albumsFailed) do
+        if uuid and Albums.albumUuid(album.identifier) == uuid then
+            return true
+        end
+    end
+    return false
+end
+
 --- Batch-imports rendered photos into Apple Photos.
 ---
 --- The batch carries its album, so the helper creates the album, imports the photos and
@@ -217,7 +249,7 @@ end
 --- @param progressScope LrProgressScope Active progress scope for cancellation and status
 --- @param renditionPhotos table Array of {rendition, photo, path, previousIdentifier, reuseIdentifier}
 --- @param context table {album, localCollectionId, index}
---- @return table Outcome with updates, repoints, superseded, forget, republish and reused
+--- @return table Outcome with updates, repoints, superseded, incomplete, forget, republish and reused
 --- @return table|nil The album the helper resolved, as {identifier, created}
 local function importPhotoBatch(progressScope, renditionPhotos, context)
     local batchPhotos = {}
@@ -238,6 +270,8 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
         updates = {},
         repoints = {},
         superseded = {},
+        incomplete = {},
+        kept = 0,
         forget = {},
         republish = {},
         reused = 0,
@@ -268,8 +302,23 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
                 -- just replaced, and any copy a collection had drifted onto.
                 local superseded = Albums.supersededAssets(
                     context.index, rp.photo, result.localIdentifier)
+                local missing = describeMissing(result)
+                local kept = nil
                 for _, remoteId in ipairs(superseded) do
-                    table.insert(outcome.superseded, remoteId)
+                    if missing and remoteId == rp.previousIdentifier then
+                        -- The only record of the albums and favorite status that did not make
+                        -- it onto the new copy, so it is not ours to throw away.
+                        kept = remoteId
+                        outcome.kept = outcome.kept + 1
+                    else
+                        table.insert(outcome.superseded, remoteId)
+                    end
+                end
+                if missing then
+                    local name = rp.photo:getFormattedMetadata('fileName') or 'A photo'
+                    table.insert(outcome.incomplete, name .. ': ' .. missing)
+                    logger:error('Could not restore ' .. missing .. ' on ' .. result.localIdentifier
+                        .. (kept and (', keeping ' .. kept) or ''))
                 end
 
                 -- A photo with no asset of its own had nothing for the import to inherit album
@@ -285,7 +334,7 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
                         identifier = result.localIdentifier,
                         url = result.url,
                         name = entry.collection:getName(),
-                        needsPublish = albumsMissIt,
+                        needsPublish = albumsMissIt or failedAlbum(result, entry.collection),
                     })
                 end
 
@@ -338,23 +387,58 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
     return outcome, batchResult.album
 end
 
+--- Say which photos are missing from an album or lost their favorite status.
+---
+--- The photos themselves are published, so this is not a failure Lightroom can show against
+--- them, and nothing else would tell the user.
+---
+--- @param outcome table The outcome of the batch import
+local function reportIncomplete(outcome)
+    if #outcome.incomplete == 0 then
+        return
+    end
+
+    local lines = {}
+    for i = 1, math.min(#outcome.incomplete, MAX_REPORTED_PHOTOS) do
+        table.insert(lines, outcome.incomplete[i])
+    end
+    if #outcome.incomplete > #lines then
+        table.insert(lines, 'and ' .. (#outcome.incomplete - #lines) .. ' more, listed in the log')
+    end
+
+    local message = 'These photos were published, but Photos did not accept all of their albums '
+        .. 'or their favorite status:\n\n' .. table.concat(lines, '\n')
+        .. '\n\nPlease set these yourself in Photos.'
+    if outcome.kept > 0 then
+        message = message .. ' The old copies have been kept so you can check them. Delete them '
+            .. 'in Photos when you are done, because the plugin will not.'
+    end
+    LrDialogs.message('Some albums or favorites were not restored', message, 'warning')
+end
+
 --- Deletes the assets a batch import left behind.
 --- @param progressScope LrProgressScope Active progress scope for status updates
+--- @param catalog LrCatalog The active catalog
+--- @param index table The index this publish was built on
 --- @param superseded table Array of Apple Photos local identifiers to delete
-local function deleteOldVersions(progressScope, superseded)
+local function deleteOldVersions(progressScope, catalog, index, superseded)
     if #superseded == 0 then
         return
     end
 
     progressScope:setCaption('Cleaning up old versions...')
-    logger:info('Deleting ' .. #superseded .. ' old photo versions')
-    local deleteResult = Importer.deletePhotos(superseded)
-    if deleteResult.status == Importer.STATUS_SUCCESS then
-        logger:info('Deleted ' .. deleteResult.deletedCount .. ' old versions')
-    else
-        logger:error('Failed to delete old versions: ' ..
-            (deleteResult.errorMessage or deleteResult.errorCode or 'Unknown error'))
+    local result = Leftovers.delete(catalog, index, superseded)
+    if result.status == Importer.STATUS_SUCCESS or Importer.isUserCancelled(result) then
+        return
     end
+    if Importer.isAuthorizationError(result) then
+        showAuthorizationError(result)
+        return
+    end
+    LrDialogs.message('Old copies are still in Photos',
+        'The photos were published, but the copies they replaced could not be deleted. The '
+        .. 'plugin will try again the next time it replaces a photo, or when you reconcile '
+        .. 'albums.\n\n' .. (result.errorMessage or result.errorCode or 'Unknown error'), 'warning')
 end
 
 --- Main publish entry point called by Lightroom after photos are rendered.
@@ -492,13 +576,14 @@ function provider.processRenderedPhotos(functionContext, exportContext)
     end
 
     if recorded then
-        deleteOldVersions(progressScope, outcome.superseded)
+        deleteOldVersions(progressScope, catalog, index, outcome.superseded)
     elseif #outcome.superseded > 0 then
         -- Deleting them now would take away the only assets the catalog can still name.
         -- Duplicates in Photos are recoverable; that is not.
         logger:error('Keeping ' .. #outcome.superseded
             .. ' replaced assets, since their photos could not be updated')
     end
+    reportIncomplete(outcome)
 
     progressScope:done()
 end

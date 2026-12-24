@@ -23,6 +23,12 @@ struct SingleImportResult {
     /// Whether the favorite status was successfully restored from the previous version.
     let favoriteRestored: Bool
 
+    /// Albums the photo belongs in but could not be added to.
+    var albumsFailed: [AlbumMembership] = []
+
+    /// Whether the previous version was a favorite and the new asset could not be made one.
+    var favoriteFailed = false
+
     /// Whether an existing asset was reused instead of importing a new one.
     ///
     /// True when the photo was only being added to another collection, so its asset was
@@ -154,18 +160,31 @@ enum XMLOutput {
             resultElement.addChild(XMLElement(name: "reused", stringValue: "true"))
         }
 
+        if result.favoriteFailed {
+            resultElement.addChild(XMLElement(name: "favoriteFailed", stringValue: "true"))
+        }
+
         if !result.albumsRestored.isEmpty {
-            let albumsElement = XMLElement(name: "albumsRestored")
-            for album in result.albumsRestored {
-                let albumElement = XMLElement(name: "album")
-                albumElement.addChild(XMLElement(name: "identifier", stringValue: album.uuid))
-                albumElement.addChild(XMLElement(name: "title", stringValue: album.title ?? ""))
-                albumsElement.addChild(albumElement)
-            }
-            resultElement.addChild(albumsElement)
+            resultElement.addChild(element(named: "albumsRestored", for: result.albumsRestored))
+        }
+
+        if !result.albumsFailed.isEmpty {
+            resultElement.addChild(element(named: "albumsFailed", for: result.albumsFailed))
         }
 
         return resultElement
+    }
+
+    /// Builds an element listing albums.
+    private static func element(named name: String, for albums: [AlbumMembership]) -> XMLElement {
+        let albumsElement = XMLElement(name: name)
+        for album in albums {
+            let albumElement = XMLElement(name: "album")
+            albumElement.addChild(XMLElement(name: "identifier", stringValue: album.uuid))
+            albumElement.addChild(XMLElement(name: "title", stringValue: album.title ?? ""))
+            albumsElement.addChild(albumElement)
+        }
+        return albumsElement
     }
 
     /// Generates XML for a fatal batch import error that prevented processing.
