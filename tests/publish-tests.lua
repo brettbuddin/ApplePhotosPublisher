@@ -69,6 +69,7 @@ modules.LrXml = {
 -- The Photos library, and the helper that works on it.
 local library = {}
 local commands = {}
+local albums = {}
 local imported = 0
 
 local function childText(node, name)
@@ -119,6 +120,12 @@ modulesByPath['lib/Shell'] = {
         elseif arguments[1] == 'delete' then
             for i = 2, #arguments do library[arguments[i]] = nil end
             xml = '<deleteResult><status>success</status></deleteResult>'
+        elseif arguments[2] ~= 'ensure' and albums[arguments[4]] == false then
+            xml = '<collectionResult><status>error</status><errorCode>ALBUM_NOT_FOUND</errorCode>'
+                .. '</collectionResult>'
+        elseif arguments[2] ~= 'ensure' and albums[arguments[4]] == 'broken' then
+            xml = '<collectionResult><status>error</status><errorCode>COLLECTION_FAILED</errorCode>'
+                .. '</collectionResult>'
         else
             xml = '<collectionResult><status>success</status><identifier>made-album</identifier>'
                 .. '</collectionResult>'
@@ -176,6 +183,11 @@ local function newCatalog(collections, activeSources)
     function catalog:getPublishServices(id)
         assert(id == _PLUGIN.id)
         return { { getChildCollections = function() return collections end } }
+    end
+    function catalog:getPublishedCollectionByLocalIdentifier(id)
+        for _, collection in ipairs(collections) do
+            if collection.localIdentifier == id then return collection end
+        end
     end
     function catalog:getActiveSources() return activeSources or {} end
     function catalog:withWriteAccessDo(_, fn) fn() end
@@ -298,3 +310,38 @@ dofile(ROOT .. 'ReconcileAlbums.lua')
 assert(flickr.remoteId == nil and Assets.identifier(flickrPhoto) == nil)
 assert(#commands == 2, table.concat(commands, '|'))
 print('PASS: reconcile leaves other plugins\' collections alone')
+
+-- An album deleted in Photos must not leave its collection stuck. `false` is a deleted album.
+albums = { ['deleted-album'] = false }
+library = { both = true }
+local both = newPhoto('both')
+local lost = newCollection('Lost', { newPublishedPhoto(both, 'both') }, 'deleted-album')
+local kept = newCollection('Kept', { newPublishedPhoto(both, 'both') }, 'kept-album')
+newCatalog({ lost, kept })
+local acknowledged = {}
+provider.deletePhotosFromPublishedCollection({}, { 'both' },
+    function(id) table.insert(acknowledged, id) end, lost.localIdentifier)
+assert(#acknowledged == 1 and library.both, 'the photo leaves the collection and stays in Photos')
+provider.renamePublishedCollection({}, { remoteId = 'deleted-album', name = 'Found' })
+
+commands = {}
+local repaired = modulesByPath['lib/Albums'].reconcile(lost)
+assert(repaired.status == 'success' and lost.remoteId == 'made-album')
+assert(table.concat(commands, '|') == 'album sync --identifier deleted-album both'
+    .. '|album ensure --name Lost|album sync --identifier made-album both', table.concat(commands, '|'))
+
+-- Any other failure is still a failure, and must leave a superseded copy something can name.
+albums = { ['broken-album'] = 'broken' }
+library = { current = true, older = true }
+local drifted = newPhoto('current')
+local driftedRow = newPublishedPhoto(drifted, 'older')
+local broken = newCollection('Broken', { driftedRow }, 'broken-album')
+newCatalog({ broken })
+assert(modulesByPath['lib/Albums'].reconcile(broken).status == 'error')
+assert(broken.remoteId == 'broken-album')
+assert(driftedRow.remoteId == 'older', 'the older copy would be stranded')
+assert(not pcall(provider.renamePublishedCollection, {}, { remoteId = 'broken-album', name = 'X' }))
+albums = {}
+assert(modulesByPath['lib/Albums'].reconcile(broken).status == 'success')
+assert(driftedRow.remoteId == 'current' and not library.older)
+print('PASS: an album deleted in Photos is made again, and failures strand nothing')

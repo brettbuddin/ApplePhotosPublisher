@@ -24,6 +24,7 @@ _PLUGIN = { id = 'org.buddin.lrphotossync' }
 local importerCalls = {}
 stubs['lib/Importer'] = {
     STATUS_SUCCESS = 'success',
+    isAlbumMissing = function(result) return result.errorCode == 'ALBUM_NOT_FOUND' end,
     ensureAlbum = function(name, identifier)
         table.insert(importerCalls, { command = 'ensure', name = name, identifier = identifier })
         return { status = 'success', identifier = 'new-album/L0/040' }

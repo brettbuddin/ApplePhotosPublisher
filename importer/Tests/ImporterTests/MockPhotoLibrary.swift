@@ -180,6 +180,10 @@ final class MockPhotoLibrary: PhotoLibrary, @unchecked Sendable {
         albumContents[identifier] = nil
     }
 
+    func albumExists(identifier: String) async -> Bool {
+        return albumContents[identifier] != nil
+    }
+
     func assetIdentifiers(inAlbum identifier: String) async -> [String] {
         return albumContents[identifier] ?? []
     }

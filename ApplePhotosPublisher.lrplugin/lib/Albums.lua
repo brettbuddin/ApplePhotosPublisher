@@ -438,19 +438,46 @@ function M.reconcile(collection)
         end
     end
 
+    --- Make the album and record it on the collection.
+    --- @return table The helper's result, with the identifier on success
+    local function createAlbum()
+        local ensured = Importer.ensureAlbum(name, nil)
+        if ensured.status == Importer.STATUS_SUCCESS then
+            catalog:withWriteAccessDo('Record Photos album', function()
+                collection:setRemoteId(ensured.identifier)
+            end)
+        end
+        return ensured
+    end
+
     local albumIdentifier = collection:getRemoteId()
     if not albumIdentifier or albumIdentifier == '' then
         -- Never published, so there is no album to reconcile against yet.
-        local ensured = Importer.ensureAlbum(name, nil)
+        local ensured = createAlbum()
         if ensured.status ~= Importer.STATUS_SUCCESS then
             return ensured
         end
         albumIdentifier = ensured.identifier
-        catalog:withWriteAccessDo('Record Photos album', function()
-            collection:setRemoteId(albumIdentifier)
-        end)
     end
 
+    logger:info('Reconciling ' .. name .. ' (' .. #identifiers .. ' photos)')
+    local result = Importer.syncAlbum(albumIdentifier, identifiers)
+    if Importer.isAlbumMissing(result) then
+        -- Deleted in Photos. The collection is still here, so its album should be too.
+        logger:info('The album for ' .. name .. ' was deleted in Photos, making another')
+        local ensured = createAlbum()
+        if ensured.status ~= Importer.STATUS_SUCCESS then
+            return ensured
+        end
+        albumIdentifier = ensured.identifier
+        result = Importer.syncAlbum(albumIdentifier, identifiers)
+    end
+    if result.status ~= Importer.STATUS_SUCCESS then
+        return result
+    end
+
+    -- Only once the album is right. Re-pointing drops the last reference to a superseded
+    -- copy, so failing after it would leave that copy with nothing able to name it.
     if #adoptions > 0 then
         logger:info('Adopted ' .. Assets.record(catalog, adoptions) .. ' identifiers onto photos')
     end
@@ -462,11 +489,6 @@ function M.reconcile(collection)
             .. M.describeRepoints(repoints) .. ')')
     end
 
-    logger:info('Reconciling ' .. name .. ' (' .. #identifiers .. ' photos)')
-    local result = Importer.syncAlbum(albumIdentifier, identifiers)
-    if result.status ~= Importer.STATUS_SUCCESS then
-        return result
-    end
     result.adopted = #adoptions
     result.repointed = #repoints
 
