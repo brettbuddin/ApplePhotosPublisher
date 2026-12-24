@@ -69,6 +69,7 @@ modules.LrXml = {
 -- The Photos library, and the helper that works on it.
 local library = {}
 local memberships = {} -- asset identifier -> the album identifiers holding it
+local sentIds = {} -- the id of each photo in the last manifest
 local commands = {}
 local imported = 0
 
@@ -88,11 +89,13 @@ local function runImport(manifestPath)
         if block:name() == 'album' then album = childText(block, 'identifier') end
     end
     local results = {}
+    sentIds = {}
     for _, block in ipairs(manifest.children) do
         for _, photo in ipairs(block:name() == 'photos' and block.children or {}) do
             local reuse = childText(photo, 'reuseIdentifier')
             local path = childText(photo, 'path')
             local body
+            table.insert(sentIds, childText(photo, 'id'))
             if reuse and not library[reuse] then
                 body = '<status>error</status><errorCode>REUSE_MISSING</errorCode>'
             else
@@ -249,6 +252,8 @@ local target = newCollection('Target', {}, 'target-album')
 newCatalog({ source, target })
 local reused = publish(target, { a, b })
 assert(reused[1].skipped and reused[2].skipped)
+-- Each photo goes by Lightroom's own identifier for it, which is what its result is matched on.
+assert(sentIds[1] == tostring(a.localIdentifier) and sentIds[2] == tostring(b.localIdentifier))
 assert(reused[1].recorded == 'asset-a', 'the first photo took ' .. tostring(reused[1].recorded))
 assert(reused[2].recorded == 'asset-b')
 assert(Assets.identifier(a) == 'asset-a' and Assets.identifier(b) == 'asset-b')

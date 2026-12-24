@@ -314,11 +314,12 @@ about what it changed.
   </album>
   <photos>
     <photo>
+      <id>48213</id>
       <path>/var/folders/…/x.jpg</path>
       <previousIdentifier>A3E9…/L0/001</previousIdentifier>
     </photo>
     <photo>
-      <path>/var/folders/…/y.jpg</path>
+      <id>48217</id>
       <reuseIdentifier>B7D1…/L0/001</reuseIdentifier>
     </photo>
   </photos>
@@ -327,7 +328,12 @@ about what it changed.
 
 `<folders>` is ordered outermost first and is absent for a top-level collection. Any
 identifier may be absent or stale. `<reuseIdentifier>` means the asset already exists and only
-needs album membership.
+needs album membership, so that photo was not rendered and has no `<path>`.
+
+`<id>` is the photo's `localIdentifier` in the Lightroom catalog. The helper does not interpret
+it: each `<result>` carries it back as its `id` attribute, and that is how the plugin knows
+whose result is whose. A path cannot do that job, because nothing makes two photos' paths
+differ.
 
 ### Result schema
 

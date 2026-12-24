@@ -247,11 +247,12 @@ end
 --- @return table|nil The album the helper resolved, as {identifier, created}
 local function importPhotoBatch(progressScope, renditionPhotos, context)
     local batchPhotos = {}
-    for i, rp in ipairs(renditionPhotos) do
-        -- Results are matched on this rather than on the path, which nothing guarantees is
+    for _, rp in ipairs(renditionPhotos) do
+        -- Results are matched on Lightroom's identifier for the photo, the same key the index
+        -- and the reuse decision use, rather than on the path, which nothing guarantees is
         -- unique. Two photos taking each other's result would record one's asset on the other
         -- and delete the asset that was really theirs.
-        rp.id = tostring(i)
+        rp.id = tostring(rp.photo.localIdentifier)
         table.insert(batchPhotos, {
             id = rp.id,
             path = rp.path,
