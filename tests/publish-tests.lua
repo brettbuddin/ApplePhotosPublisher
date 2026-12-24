@@ -12,8 +12,12 @@ _PLUGIN = { id = 'org.buddin.lrphotossync', path = '/plugin' }
 
 local catalog
 local dialogs = {}
+local dialogText
 modules.LrApplication = { activeCatalog = function() return catalog end }
-modules.LrDialogs = { message = function(title) table.insert(dialogs, title) end }
+modules.LrDialogs = { message = function(title, text)
+    table.insert(dialogs, title)
+    dialogText = text
+end }
 modules.LrErrors = { throwUserError = function(message) error(message, 0) end }
 modules.LrTasks = { pcall = pcall, startAsyncTask = function(fn) fn() end }
 modules.LrFunctionContext = { callWithContext = function(_, fn) fn() end }
@@ -71,6 +75,7 @@ local library = {}
 local memberships = {} -- asset identifier -> the album identifiers holding it
 local sentIds = {} -- the id of each photo in the last manifest
 local commands = {}
+local albums = {}
 local imported = 0
 
 local function childText(node, name)
@@ -142,6 +147,22 @@ modulesByPath['lib/Shell'] = {
         elseif arguments[1] == 'delete' then
             for i = 2, #arguments do library[arguments[i]] = nil end
             xml = '<deleteResult><status>success</status></deleteResult>'
+        elseif arguments[1] == 'recognize' then
+            -- As the helper does: at least half of the photos named have to be in Photos.
+            local found = 0
+            for i = 2, #arguments do
+                if library[arguments[i]] then found = found + 1 end
+            end
+            xml = found * 2 >= #arguments - 1
+                and '<collectionResult><status>success</status></collectionResult>'
+                or '<collectionResult><status>error</status>'
+                    .. '<errorCode>LIBRARY_NOT_RECOGNIZED</errorCode></collectionResult>'
+        elseif arguments[2] ~= 'ensure' and albums[arguments[4]] == false then
+            xml = '<collectionResult><status>error</status><errorCode>ALBUM_NOT_FOUND</errorCode>'
+                .. '</collectionResult>'
+        elseif arguments[2] ~= 'ensure' and albums[arguments[4]] == 'broken' then
+            xml = '<collectionResult><status>error</status><errorCode>COLLECTION_FAILED</errorCode>'
+                .. '</collectionResult>'
         else
             xml = '<collectionResult><status>success</status><identifier>made-album</identifier>'
                 .. '</collectionResult>'
@@ -199,6 +220,11 @@ local function newCatalog(collections, activeSources)
     function catalog:getPublishServices(id)
         assert(id == _PLUGIN.id)
         return { { getChildCollections = function() return collections end } }
+    end
+    function catalog:getPublishedCollectionByLocalIdentifier(id)
+        for _, collection in ipairs(collections) do
+            if collection.localIdentifier == id then return collection end
+        end
     end
     function catalog:getActiveSources() return activeSources or {} end
     function catalog:withWriteAccessDo(_, fn) fn() end
@@ -389,3 +415,150 @@ dofile(ROOT .. 'ReconcileAlbums.lua')
 assert(flickr.remoteId == nil and Assets.identifier(flickrPhoto) == nil)
 assert(#commands == 2, table.concat(commands, '|'))
 print('PASS: reconcile leaves other plugins\' collections alone')
+
+-- An album deleted in Photos must not leave its collection stuck. `false` is a deleted album.
+albums = { ['deleted-album'] = false }
+library = { both = true }
+local both = newPhoto('both')
+local lost = newCollection('Lost', { newPublishedPhoto(both, 'both') }, 'deleted-album')
+local kept = newCollection('Kept', { newPublishedPhoto(both, 'both') }, 'kept-album')
+newCatalog({ lost, kept })
+local acknowledged = {}
+provider.deletePhotosFromPublishedCollection({}, { 'both' },
+    function(id) table.insert(acknowledged, id) end, lost.localIdentifier)
+assert(#acknowledged == 1 and library.both, 'the photo leaves the collection and stays in Photos')
+provider.renamePublishedCollection({}, { remoteId = 'deleted-album', name = 'Found' })
+
+commands = {}
+local repaired = modulesByPath['lib/Albums'].reconcile(lost)
+assert(repaired.status == 'success' and lost.remoteId == 'made-album')
+-- Before making it again, it asks whether Photos still has the catalog's photos.
+assert(table.concat(commands, '|') == 'album sync --identifier deleted-album both|recognize both'
+    .. '|album ensure --name Lost|album sync --identifier made-album both', table.concat(commands, '|'))
+assert(repaired.recreated, 'the caller is told the album had to be made again')
+
+-- The menu action says so, since an album coming back should not be a surprise.
+do
+    albums = { ['gone-1'] = false, ['gone-2'] = false }
+    local stays = newCollection('Stays', {}, 'here')
+    newCatalog({ newCollection('One', {}, 'gone-1'), newCollection('Two', {}, 'gone-2'), stays })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogs[#dialogs] == 'Albums reconciled')
+    assert(dialogText:find('Updated 3 albums', 1, true), dialogText)
+    assert(dialogText:find('Made 2 albums again that Photos no longer had.', 1, true), dialogText)
+
+    newCatalog({ stays }, { stays })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(not dialogText:find('again', 1, true), dialogText)
+
+    -- Made again and then failing still counts, since the new album is in Photos either way.
+    albums = { ['gone-3'] = false, ['made-album'] = 'broken' }
+    newCatalog({ newCollection('Three', {}, 'gone-3') })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
+    assert(dialogText:find('Made 1 album again that Photos no longer had.', 1, true), dialogText)
+end
+
+-- With Photos on a different library every album is missing, and making them again would
+-- replace each collection's record of its real one. Too few of the catalog's photos being
+-- there is how that shows. It is asked before the first album would be made again, and the
+-- run stops there, an empty collection's album included.
+do
+    albums = { ['real-1'] = false, ['real-2'] = false, ['real-3'] = false }
+    library = {}
+    local full = newCollection('Full', { newPublishedPhoto(newPhoto('elsewhere-1'), 'elsewhere-1'),
+        newPublishedPhoto(newPhoto('elsewhere-2'), 'elsewhere-2') }, 'real-1')
+    local empty = newCollection('Empty', {}, 'real-2')
+    local wiped = newCollection('Wiped',
+        { newPublishedPhoto(newPhoto('elsewhere-3'), 'elsewhere-3') }, 'real-3')
+    local function unchanged()
+        return empty.remoteId == 'real-2' and full.remoteId == 'real-1' and wiped.remoteId == 'real-3'
+    end
+
+    newCatalog({ empty, full, wiped })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(table.concat(commands, '|') == 'album sync --identifier real-2'
+        .. '|recognize elsewhere-1 elsewhere-2 elsewhere-3', table.concat(commands, '|'))
+    assert(unchanged(), 'every collection keeps the album it has in its own library')
+    assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
+    assert(dialogText == 'Updated 0 albums in Apple Photos to match Lightroom.\n\n'
+        .. 'Empty: LIBRARY_NOT_RECOGNIZED', dialogText)
+
+    -- One photo there is not enough. A single publish made while Photos was on the wrong
+    -- library leaves one, along with an album for its collection.
+    library = { planted = true }
+    local published = newCollection('Published',
+        { newPublishedPhoto(newPhoto('planted'), 'planted') }, 'made-there')
+    newCatalog({ published, full, empty, wiped })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(unchanged() and dialogs[#dialogs] == 'Some albums could not be reconciled')
+    assert(dialogText:find('Updated 1 album ', 1, true)
+        and dialogText:find('Full: LIBRARY_NOT_RECOGNIZED', 1, true), dialogText)
+
+    -- On the right library most of the photos are there, so a collection whose album and
+    -- photos really were deleted gets its album back like any other.
+    library = { ['elsewhere-1'] = true, ['elsewhere-2'] = true }
+    newCatalog({ empty, full, wiped }, { wiped })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(wiped.remoteId == 'made-album' and dialogs[#dialogs] == 'Albums reconciled')
+    assert(empty.remoteId == 'real-2' and full.remoteId == 'real-1', 'only what was selected')
+
+    -- And where Photos has been emptied of most of the catalog, a collection whose own
+    -- photos are still there gets its album back all the same.
+    wiped.remoteId = 'real-3'
+    library = { ['elsewhere-3'] = true }
+    newCatalog({ empty, full, wiped }, { wiped })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(table.concat(commands, '|') == 'album sync --identifier real-3 elsewhere-3'
+        .. '|recognize elsewhere-1 elsewhere-2 elsewhere-3|recognize elsewhere-3'
+        .. '|album ensure --name Wiped|album sync --identifier made-album elsewhere-3',
+        table.concat(commands, '|'))
+end
+
+-- The sample is an even share from every collection, spread through each one. A run with no
+-- album to make again never asks, and the default collection alone launches nothing at all.
+do
+    albums, library = { ['big-album'] = false }, {}
+    local rows = {}
+    for i = 1, 250 do
+        rows[i] = newPublishedPhoto(newPhoto('big-' .. i), 'big-' .. i)
+        library['big-' .. i] = true
+    end
+    local big = newCollection('Big', rows, 'big-album')
+    local small = newCollection('Small',
+        { newPublishedPhoto(newPhoto('small-1'), 'small-1') }, 'small-album')
+    newCatalog({ big, small }, { big })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    local sample = commands[2]
+    assert(select(2, sample:gsub('%S+', '')) == 52, sample)
+    assert(sample:find('^recognize big%-1 big%-6 ') and sample:find(' big%-246 small%-1$'), sample)
+    assert(big.remoteId == 'made-album')
+
+    newCatalog({ small }, { small })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(table.concat(commands, '|') == 'album sync --identifier small-album small-1',
+        table.concat(commands, '|'))
+
+    local default = newCollection('Apple Photos',
+        { newPublishedPhoto(newPhoto('small-1'), 'small-1') })
+    function default:getCollectionInfoSummary() return { isDefaultCollection = true } end
+    newCatalog({ default }, { default })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(#commands == 0 and dialogs[#dialogs] == 'Nothing to reconcile')
+end
+
+-- Any other failure is still a failure, and must leave a superseded copy something can name.
+albums = { ['broken-album'] = 'broken' }
+library = { current = true, older = true }
+local drifted = newPhoto('current')
+local driftedRow = newPublishedPhoto(drifted, 'older')
+local broken = newCollection('Broken', { driftedRow }, 'broken-album')
+newCatalog({ broken })
+assert(modulesByPath['lib/Albums'].reconcile(broken).status == 'error')
+assert(broken.remoteId == 'broken-album')
+assert(driftedRow.remoteId == 'older', 'the older copy would be stranded')
+assert(not pcall(provider.renamePublishedCollection, {}, { remoteId = 'broken-album', name = 'X' }))
+albums = {}
+assert(modulesByPath['lib/Albums'].reconcile(broken).status == 'success')
+assert(driftedRow.remoteId == 'current' and not library.older)
+print('PASS: an album deleted in Photos is made again, and failures strand nothing')

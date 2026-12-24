@@ -115,6 +115,10 @@ extension PhotoKitAccessor {
         }
     }
 
+    func albumExists(identifier: String) async -> Bool {
+        await fetchAlbum(withIdentifier: identifier) != nil
+    }
+
     func assetIdentifiers(inAlbum identifier: String) async -> [String] {
         guard let album = await fetchAlbum(withIdentifier: identifier) else { return [] }
         var identifiers: [String] = []

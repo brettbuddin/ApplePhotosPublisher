@@ -76,6 +76,9 @@ protocol PhotoLibrary: Sendable {
     /// ``PhotoKitError/userCancelled(operation:)``.
     func deleteAlbum(identifier: String) async throws
 
+    /// Reports whether an album is still present in the library.
+    func albumExists(identifier: String) async -> Bool
+
     /// Returns the local identifiers of the assets in an album, in album order.
     /// - Returns: The identifiers, or an empty array if the album does not exist.
     func assetIdentifiers(inAlbum identifier: String) async -> [String]

@@ -598,7 +598,10 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
     if #leaveAlbum > 0 then
         if albumIdentifier and albumIdentifier ~= '' then
             local removeResult = Importer.removeFromAlbum(albumIdentifier, removals.order)
-            if removeResult.status ~= Importer.STATUS_SUCCESS then
+            if Importer.isAlbumMissing(removeResult) then
+                -- Deleted in Photos, so the photos have already left it.
+                logger:info('The album was deleted in Photos, nothing to remove photos from')
+            elseif removeResult.status ~= Importer.STATUS_SUCCESS then
                 local message = removeResult.errorMessage or removeResult.errorCode or 'Remove failed'
                 logger:error('Failed to remove photos from the album: ' .. message)
                 if Importer.isAuthorizationError(removeResult) then
@@ -657,8 +660,13 @@ function provider.renamePublishedCollection(publishSettings, info)
         return
     end
 
-    requireSuccess(Importer.renameAlbum(info.remoteId, info.name),
-        'rename the album in Apple Photos')
+    local result = Importer.renameAlbum(info.remoteId, info.name)
+    if Importer.isAlbumMissing(result) then
+        -- Deleted in Photos. Whatever makes the album again gives it the collection's name.
+        logger:info('No album to rename to ' .. info.name .. ', it was deleted in Photos')
+        return
+    end
+    requireSuccess(result, 'rename the album in Apple Photos')
     logger:info('Renamed Photos album to ' .. info.name)
 end
 

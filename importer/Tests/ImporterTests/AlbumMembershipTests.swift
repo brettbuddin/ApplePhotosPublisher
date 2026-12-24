@@ -110,6 +110,58 @@ struct AlbumMembershipTests {
         #expect(mock.addAssetCalls.map(\.0) == ["deleted", "live"])
     }
 
+    /// An album deleted in Photos has to be reported, so the plugin knows to make another. An
+    /// empty collection is the case that used to pass for success.
+    @Test(arguments: [[], ["a"]])
+    func syncReportsAnAlbumDeletedInPhotos(assets: [String]) async throws {
+        let mock = MockPhotoLibrary()
+        do {
+            try await AlbumSync.apply(photoKit: mock, identifier: "deleted", assets: assets)
+            Issue.record("a missing album should be an error")
+        } catch let error as PhotoKitError {
+            #expect(error.code == "ALBUM_NOT_FOUND")
+        }
+        #expect(mock.addAssetCalls.isEmpty)
+    }
+
+    // MARK: - Recognizing the library
+
+    /// Identifiers only mean something in the library that issued them, so a library holding
+    /// few of the photos Lightroom recorded is not the one it publishes to. One photo is not
+    /// enough: a single publish made on the wrong library leaves one there.
+    @Test(arguments: [
+        ([String](), false),
+        (["a"], false),
+        (["a", "b"], true),
+        (["a", "b", "c", "d"], true),
+    ])
+    func theLibraryIsRecognizedByHalfOfItsPhotos(existing: [String], recognized: Bool) async throws {
+        let mock = MockPhotoLibrary()
+        mock.existingAssets = Set(existing)
+        let assets = ["a/L0/001", "b/L0/001", "c/L0/001", "d/L0/001"]
+        do {
+            try await LibraryRecognition.check(photoKit: mock, assets: assets)
+            #expect(recognized)
+        } catch let error as PhotoKitError {
+            #expect(!recognized)
+            #expect(error.code == "LIBRARY_NOT_RECOGNIZED")
+        }
+    }
+
+    /// A catalog that has published nothing gives nothing to look for, which is not a reason
+    /// to refuse.
+    @Test func nothingToLookForIsNotARefusal() async throws {
+        let mock = MockPhotoLibrary()
+        mock.existingAssets = []
+        try await LibraryRecognition.check(photoKit: mock, assets: [])
+    }
+
+    /// The command line the plugin sends: the photos as arguments.
+    @Test func recognizeTakesPhotosAsArguments() throws {
+        let command = try RecognizeCommand.parse(["x/L0/001", "y/L0/001"])
+        #expect(command.assets == ["x/L0/001", "y/L0/001"])
+    }
+
     // MARK: - Reuse
 
     /// A photo merely added to another collection keeps its asset, so the collections already

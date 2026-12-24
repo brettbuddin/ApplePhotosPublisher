@@ -362,12 +362,16 @@ folder ensure --name <name> [--identifier <id>] [--parent <id>]
 folder rename --identifier <id> --name <name>
 folder delete --identifier <id>
 folder move   --identifier <id> [--folder <id>]
+recognize     <assetId>...
 ```
 
 `folder move` takes an album as readily as a folder, since reparenting is the same operation
 either way.
 
 `album sync` is the reconcile path: it sets membership to exactly the assets listed.
+
+`recognize` changes nothing. It reports whether Photos holds at least half of the photos named,
+which is how reconcile tells the library it publishes to from another one.
 
 Removal needs at most two launches: `album remove` for the memberships, then the existing
 `delete` for orphaned assets. Only the second prompts.
@@ -388,6 +392,34 @@ Nothing is adopted by name. Albums all sit at the top level now that collection 
 and matching by name there would silently absorb an unrelated album the user happens to have
 called "Family 2026". The tradeoff is that an album deleted in Photos comes back empty rather
 than reconnecting, and refills over subsequent publishes or in one step via reconcile.
+
+Reconcile makes a deleted album again, and says in its summary how many it made. On a
+different library every album is missing, so before it makes one again it checks that this is
+the library the catalog has been publishing to. Making the albums again there would replace
+each collection's record of its real one, which would then be unmanaged and gain a second
+album beside it once the library was switched back.
+
+Which library this is, is a question about the library, so the answer comes from the whole
+catalog and is asked for once per run, the first time an album would be made again. The plugin
+sends `recognize` up to 100 photos: an even share from every collection, spread through each
+one and not taken from its start. Identifiers only mean something in the library that issued
+them, so the helper passes the library when it holds at least half of them and otherwise
+answers `LIBRARY_NOT_RECOGNIZED`.
+
+Half, not any, because a single publish made while Photos was on the wrong library leaves a
+photo there. Albums are not counted at all: they are what gets deleted in the right library
+and made again in the wrong one. A catalog with no published photos gives nothing to judge by,
+and that passes.
+
+When the catalog at large fails, the collection's own photos get the same test. If Photos has
+half of what goes in the album, the album belongs there whatever became of the rest, so a
+catalog Photos has mostly been emptied of does not keep a healthy collection from getting its
+album back. Otherwise reconcile fails for that collection and the run stops, since the answer
+would be the same for every collection after it. The message covers both causes: a different
+library, or photos deleted in Photos.
+
+A run with no album to make again never asks. Publishing does not make this check either. It
+still makes a missing album again, as described above.
 
 Reconcile is the repair for identifiers as well as membership. It sets the album to the assets
 its photos have, points every collection that drifted at the asset its photo holds, adopts a
@@ -524,6 +556,9 @@ Manual scenarios against a real library:
 - Delete the asset in Photos, add the photo to another collection, and confirm the publish
   fails with a message rather than an empty import, then succeeds on a second publish.
 - Delete the album in Photos and republish to confirm the recreate path.
+- Delete the album in Photos and run reconcile, and confirm it comes back with every photo.
+- Delete the album in Photos, then rename its collection and remove a photo that another
+  collection publishes, and confirm neither is refused.
 - Edit an album in Photos and run reconcile.
 - Run reconcile with the built-in `Apple Photos` collection selected and confirm it says there
   is nothing to reconcile rather than counting it as an album it updated.

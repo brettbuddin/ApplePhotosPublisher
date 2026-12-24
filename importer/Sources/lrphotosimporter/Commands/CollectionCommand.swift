@@ -52,6 +52,12 @@ enum AlbumSync {
     static func apply(
         photoKit: any PhotoLibrary, identifier: String, assets: [String]
     ) async throws {
+        // An absent album reads as an empty one, which would pass for success when there is
+        // nothing to add to it.
+        guard await photoKit.albumExists(identifier: identifier) else {
+            throw PhotoKitError.albumNotFound(identifier: identifier)
+        }
+
         let wanted = Set(assets.map(\.uuidPrefix))
         let present = await photoKit.assetIdentifiers(inAlbum: identifier)
         let presentPrefixes = Set(present.map(\.uuidPrefix))
@@ -69,6 +75,57 @@ enum AlbumSync {
                 FileHandle.standardError.write(Data(msg.utf8))
             }
         }
+    }
+}
+
+/// Telling the library Lightroom has been publishing to from some other one.
+///
+/// Apart from the command plumbing so it can be tested directly.
+enum LibraryRecognition {
+
+    /// Throws unless Photos holds at least half of these photos.
+    ///
+    /// Identifiers only mean something in the library that issued them, so a library holding
+    /// few of them is probably not the one they came from. Half, not any: a single publish
+    /// made while Photos was on another library leaves a photo there, and that must not pass
+    /// for the whole catalog. Albums are no evidence either way, since they are what gets
+    /// deleted in the right library and made again in the wrong one.
+    ///
+    /// With nothing to look for there is nothing to conclude, which passes.
+    static func check(photoKit: any PhotoLibrary, assets: [String]) async throws {
+        var found = 0
+        for (checked, asset) in assets.enumerated() {
+            if await photoKit.assetExists(identifier: asset.uuidPrefix) {
+                found += 1
+            }
+            // Stop as soon as the rest cannot change the answer.
+            if found * 2 >= assets.count { return }
+            if (checked + 1 - found) * 2 > assets.count { break }
+        }
+        if !assets.isEmpty {
+            throw PhotoKitError.libraryNotRecognized
+        }
+    }
+}
+
+/// Checks that Photos is on the library Lightroom has been publishing to.
+///
+/// Run before a reconcile makes a missing album again, with a sample of the photos the
+/// catalog has recorded. Changes nothing itself.
+struct RecognizeCommand: AsyncParsableCommand {
+    static var configuration = CommandConfiguration(
+        commandName: "recognize",
+        abstract: "Check that Photos holds most of a sample of published photos")
+
+    @Argument(help: "Local identifiers of photos recorded by a publish")
+    var assets: [String] = []
+
+    mutating func run() async {
+        let assets = self.assets
+        print(await CollectionRunner.run { photoKit in
+            try await LibraryRecognition.check(photoKit: photoKit, assets: assets)
+            return nil
+        })
     }
 }
 
