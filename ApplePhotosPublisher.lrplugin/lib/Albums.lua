@@ -377,6 +377,61 @@ function M.albumUuid(remoteId)
     return remoteId:match('^[^/]+') or remoteId
 end
 
+--- How much of the catalog is offered as evidence of which library Photos is on. Albums and
+--- photos are both taken because either can have been deleted, and a few photos come from
+--- each collection so that one emptied in Photos cannot use the sample up.
+local WITNESS_ALBUMS = 25
+local WITNESS_PHOTOS = 25
+local WITNESS_PHOTOS_PER_COLLECTION = 3
+
+--- Check that Photos is on the library this catalog has been publishing to.
+---
+--- Asked once, before a reconcile changes anything. A missing album is made again on the
+--- understanding that it was deleted, and on a different library every album is missing:
+--- making them again there would replace each collection's record of its real album, which
+--- would then be unmanaged and gain a second album beside it once the library was back.
+---
+--- Which library this is, is a question about the library and not about any one collection,
+--- so it is answered from a sample of the whole catalog. Asked per collection, one whose album
+--- and photos really had been deleted looks exactly like a different library.
+---
+--- @param catalog LrCatalog The active catalog
+--- @return table The helper's result: success when Photos holds something recorded here, or
+---     when nothing has been published yet
+function M.recognizeLibrary(catalog)
+    local albums, assets, seen = {}, {}, {}
+
+    for _, service in ipairs(catalog:getPublishServices(_PLUGIN.id)) do
+        for _, collection in ipairs(M.allCollections(service)) do
+            if #albums >= WITNESS_ALBUMS and #assets >= WITNESS_PHOTOS then
+                break
+            end
+
+            local album = collection:getRemoteId()
+            if album and album ~= '' and #albums < WITNESS_ALBUMS
+                and not M.isDefaultCollection(collection) then
+                table.insert(albums, album)
+            end
+
+            local taken = 0
+            for _, publishedPhoto in ipairs(collection:getPublishedPhotos()) do
+                if taken >= WITNESS_PHOTOS_PER_COLLECTION or #assets >= WITNESS_PHOTOS then
+                    break
+                end
+                local identifier = Assets.identifier(publishedPhoto:getPhoto())
+                    or publishedPhoto:getRemoteId()
+                if identifier and identifier ~= '' and not seen[identifier] then
+                    seen[identifier] = true
+                    table.insert(assets, identifier)
+                    taken = taken + 1
+                end
+            end
+        end
+    end
+
+    return Importer.recognizeLibrary(albums, assets)
+end
+
 --- Bring a collection's album, and the identifiers of everything in it, back in line.
 ---
 --- The repair path for drift Lightroom will never mention: an album edited in Photos, an
@@ -463,12 +518,10 @@ function M.reconcile(collection)
     logger:info('Reconciling ' .. name .. ' (' .. #identifiers .. ' photos)')
     local result = Importer.syncAlbum(albumIdentifier, identifiers)
     local recreated = false
-    -- Only for an album that is missing while its photos are not. The helper reports an album
-    -- missing along with every photo it should hold under another code, and that one stays a
-    -- failure: it is what Photos being on a different library looks like, where a new album
-    -- would take the place of the real one in the catalog.
     if Importer.isAlbumMissing(result) then
-        -- Deleted in Photos. The collection is still here, so its album should be too.
+        -- Deleted in Photos. The collection is still here, so its album should be too. That
+        -- it was deleted, and Photos is not simply on another library, is `recognizeLibrary`'s
+        -- to settle before any collection gets this far.
         logger:info('The album for ' .. name .. ' was deleted in Photos, making another')
         local ensured = createAlbum()
         if ensured.status ~= Importer.STATUS_SUCCESS then
@@ -499,9 +552,7 @@ function M.reconcile(collection)
 
     result.adopted = #adoptions
     result.repointed = #repoints
-    -- Reported so the caller can say so. An empty collection gives the helper no photos to
-    -- look for, so its album is made again without knowing whether it was deleted or Photos
-    -- is on another library.
+    -- Reported so the caller can say so, since an album coming back should not be a surprise.
     result.recreated = recreated
 
     -- Last, and only once the album is right: a failure before this point leaves assets that

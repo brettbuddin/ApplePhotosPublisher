@@ -147,17 +147,23 @@ modulesByPath['lib/Shell'] = {
         elseif arguments[1] == 'delete' then
             for i = 2, #arguments do library[arguments[i]] = nil end
             xml = '<deleteResult><status>success</status></deleteResult>'
-        elseif arguments[2] ~= 'ensure' and albums[arguments[4]] == false then
-            -- As the helper does, a sync tells an album that was deleted from one that is
-            -- missing along with every photo it should hold.
-            local code = 'ALBUM_NOT_FOUND'
-            if arguments[2] == 'sync' and #arguments > 4 then
-                code = 'ALBUM_AND_PHOTOS_NOT_FOUND'
-                for i = 5, #arguments do
-                    if library[arguments[i]] then code = 'ALBUM_NOT_FOUND' end
+        elseif arguments[1] == 'recognize' then
+            -- As the helper does: one album or photo still in Photos is enough.
+            local found, i = false, 2
+            while i <= #arguments do
+                if arguments[i] == '--album' then
+                    found = found or albums[arguments[i + 1]] ~= false
+                    i = i + 2
+                else
+                    found = found or library[arguments[i]] ~= nil
+                    i = i + 1
                 end
             end
-            xml = '<collectionResult><status>error</status><errorCode>' .. code .. '</errorCode>'
+            xml = found and '<collectionResult><status>success</status></collectionResult>'
+                or '<collectionResult><status>error</status>'
+                    .. '<errorCode>LIBRARY_NOT_RECOGNIZED</errorCode></collectionResult>'
+        elseif arguments[2] ~= 'ensure' and albums[arguments[4]] == false then
+            xml = '<collectionResult><status>error</status><errorCode>ALBUM_NOT_FOUND</errorCode>'
                 .. '</collectionResult>'
         elseif arguments[2] ~= 'ensure' and albums[arguments[4]] == 'broken' then
             xml = '<collectionResult><status>error</status><errorCode>COLLECTION_FAILED</errorCode>'
@@ -404,7 +410,9 @@ flickr.catalog = catalog
 dofile(ROOT .. 'ReconcileAlbums.lua')
 assert(flickr.remoteId == nil, 'another plugin\'s collection must not be given an album')
 assert(Assets.identifier(flickrPhoto) == nil, 'nor its identifiers taken for ones from Photos')
-assert(table.concat(commands, '|') == 'album sync --identifier mine-album', table.concat(commands, '|'))
+-- It first checks that Photos holds something of ours, then reconciles what was selected.
+assert(table.concat(commands, '|') == 'recognize --album mine-album --album other-album'
+    .. '|album sync --identifier mine-album', table.concat(commands, '|'))
 assert(dialogs[#dialogs] == 'Albums reconciled')
 
 -- With none of ours selected it does what it does with nothing selected.
@@ -412,7 +420,7 @@ newCatalog({ mine, other }, { flickr })
 flickr.catalog = catalog
 dofile(ROOT .. 'ReconcileAlbums.lua')
 assert(flickr.remoteId == nil and Assets.identifier(flickrPhoto) == nil)
-assert(#commands == 2, table.concat(commands, '|'))
+assert(#commands == 3, table.concat(commands, '|'))
 print('PASS: reconcile leaves other plugins\' collections alone')
 
 -- An album deleted in Photos must not leave its collection stuck. `false` is a deleted album.
@@ -435,7 +443,7 @@ assert(table.concat(commands, '|') == 'album sync --identifier deleted-album bot
     .. '|album ensure --name Lost|album sync --identifier made-album both', table.concat(commands, '|'))
 assert(repaired.recreated, 'the caller is told the album had to be made again')
 
--- The menu action says so, since albums missing wholesale means Photos is on another library.
+-- The menu action says so, since an album coming back should not be a surprise.
 do
     albums = { ['gone-1'] = false, ['gone-2'] = false }
     local stays = newCollection('Stays', {}, 'here')
@@ -451,33 +459,56 @@ do
 
     -- Made again and then failing still counts, since the new album is in Photos either way.
     albums = { ['gone-3'] = false, ['made-album'] = 'broken' }
-    newCatalog({ newCollection('Three', {}, 'gone-3') })
+    local three = newCollection('Three', {}, 'gone-3')
+    newCatalog({ three, stays }, { three })
     dofile(ROOT .. 'ReconcileAlbums.lua')
     assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
     assert(dialogText:find('Made 1 album again that Photos no longer had.', 1, true), dialogText)
 end
 
--- An album missing along with every photo it should hold is not made again. That is what
--- Photos being on a different library looks like, and a new album there would take the real
--- one's place in the catalog. One surviving photo says the library is the right one.
+-- With Photos on a different library every album is missing, and making them again would
+-- replace each collection's record of its real one. Nothing the catalog recorded being there
+-- is how that shows, so the run stops before it changes anything, empty collections included.
 do
-    albums = { ['real-album'] = false }
-    library = { ['still-here'] = true }
-    local away = newCollection('Away',
-        { newPublishedPhoto(newPhoto('not-here'), 'not-here') }, 'real-album')
-    local partly = newCollection('Partly', { newPublishedPhoto(newPhoto('not-here-either'),
-        'not-here-either'), newPublishedPhoto(newPhoto('still-here'), 'still-here') }, 'real-album')
-    newCatalog({ away }, { away })
+    albums = { ['real-1'] = false, ['real-2'] = false, ['real-3'] = false }
+    library = {}
+    local full = newCollection('Full', { newPublishedPhoto(newPhoto('elsewhere-1'), 'elsewhere-1'),
+        newPublishedPhoto(newPhoto('elsewhere-2'), 'elsewhere-2') }, 'real-1')
+    local empty = newCollection('Empty', {}, 'real-2')
+    local wiped = newCollection('Wiped',
+        { newPublishedPhoto(newPhoto('elsewhere-3'), 'elsewhere-3') }, 'real-3')
+    newCatalog({ empty, full, wiped })
     dofile(ROOT .. 'ReconcileAlbums.lua')
-    assert(away.remoteId == 'real-album', 'the recorded album is kept for the library it is in')
-    assert(table.concat(commands, '|') == 'album sync --identifier real-album not-here',
-        table.concat(commands, '|'))
-    assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
-    assert(dialogText:find('Updated 0 albums', 1, true) and not dialogText:find('again', 1, true))
+    assert(table.concat(commands, '|') == 'recognize --album real-2 --album real-1 --album real-3'
+        .. ' elsewhere-1 elsewhere-2 elsewhere-3', table.concat(commands, '|'))
+    assert(empty.remoteId == 'real-2' and full.remoteId == 'real-1' and wiped.remoteId == 'real-3',
+        'every collection keeps the album it has in its own library')
+    assert(dialogs[#dialogs] == 'Nothing was reconciled')
+    assert(dialogText == 'LIBRARY_NOT_RECOGNIZED', dialogText)
 
-    newCatalog({ partly }, { partly })
+    -- One album or photo still there says the library is the right one. A collection whose
+    -- album and photos really were deleted then gets its album back, as any other would.
+    library = { ['elsewhere-1'] = true }
+    newCatalog({ empty, full, wiped }, { wiped })
     dofile(ROOT .. 'ReconcileAlbums.lua')
-    assert(partly.remoteId == 'made-album' and dialogs[#dialogs] == 'Albums reconciled')
+    assert(wiped.remoteId == 'made-album' and dialogs[#dialogs] == 'Albums reconciled')
+    assert(empty.remoteId == 'real-2' and full.remoteId == 'real-1', 'only what was selected')
+end
+
+-- Only a few photos from each collection are offered as evidence, and a catalog that has
+-- published nothing offers none, which is not a reason to refuse.
+do
+    albums, library = {}, {}
+    local rows = {}
+    for i = 1, 5 do rows[i] = newPublishedPhoto(newPhoto('many-' .. i), 'many-' .. i) end
+    newCatalog({ newCollection('Many', rows, 'many-album') })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(commands[1] == 'recognize --album many-album many-1 many-2 many-3', commands[1])
+
+    newCatalog({ newCollection('Fresh', {}) })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(table.concat(commands, '|') == 'album ensure --name Fresh|album sync --identifier made-album',
+        table.concat(commands, '|'))
 end
 
 -- Any other failure is still a failure, and must leave a superseded copy something can name.

@@ -98,6 +98,17 @@ LrTasks.startAsyncTask(function()
 
         logger:info('Reconciling ' .. #collections .. ' collections (' .. scope .. ')')
 
+        -- Before anything is changed. A missing album is made again, and with Photos on a
+        -- different library that is every album, each new one taking the real one's place
+        -- in the catalog. Any other failure here would only repeat for every collection.
+        local recognized = Albums.recognizeLibrary(catalog)
+        if recognized.status ~= Importer.STATUS_SUCCESS then
+            local message = recognized.errorMessage or recognized.errorCode or 'Unknown error'
+            logger:error('Not reconciling: ' .. message)
+            LrDialogs.message('Nothing was reconciled', message, 'warning')
+            return
+        end
+
         local failures = {}
         local reconciled, skipped, repointed, deleted = 0, 0, 0, 0
         local recreated = 0
@@ -137,8 +148,7 @@ LrTasks.startAsyncTask(function()
         local summary = 'Updated ' .. counted(reconciled, 'album', 'albums')
             .. ' in Apple Photos to match Lightroom.'
         if recreated > 0 then
-            -- Said outright. For an empty collection a deleted album cannot be told from
-            -- Photos being on a different library, where the new album is the wrong one.
+            -- Said outright, since an album coming back should not be a surprise.
             summary = summary .. '\n\nMade ' .. counted(recreated, 'album', 'albums')
                 .. ' again that Photos no longer had.'
         end

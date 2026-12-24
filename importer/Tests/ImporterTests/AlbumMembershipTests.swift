@@ -124,26 +124,51 @@ struct AlbumMembershipTests {
         #expect(mock.addAssetCalls.isEmpty)
     }
 
-    /// An album missing along with every photo it should hold is what a different library
-    /// looks like, so it is reported apart from a deleted album and the plugin does not make
-    /// another. One surviving photo is enough to say the library is the right one.
-    @Test(arguments: [
-        (["a", "b/L0/001"], [String](), "ALBUM_AND_PHOTOS_NOT_FOUND"),
-        (["a", "b/L0/001"], ["b"], "ALBUM_NOT_FOUND"),
-        ([String](), [String](), "ALBUM_NOT_FOUND"),
-    ])
-    func syncTellsADeletedAlbumFromAMissingLibrary(
-        assets: [String], existing: [String], code: String
-    ) async throws {
+    // MARK: - Recognizing the library
+
+    /// Identifiers only mean something in the library that issued them, so finding none of
+    /// what Lightroom recorded is how a different library shows up.
+    @Test func aLibraryHoldingNothingRecordedIsNotRecognized() async throws {
         let mock = MockPhotoLibrary()
-        mock.existingAssets = Set(existing)
+        mock.existingAssets = []
         do {
-            try await AlbumSync.apply(photoKit: mock, identifier: "deleted", assets: assets)
-            Issue.record("a missing album should be an error")
+            try await LibraryRecognition.check(
+                photoKit: mock, albums: ["alb-1", "alb-2"], assets: ["a/L0/001", "b/L0/001"])
+            Issue.record("a library with none of them should not be recognized")
         } catch let error as PhotoKitError {
-            #expect(error.code == code)
+            #expect(error.code == "LIBRARY_NOT_RECOGNIZED")
         }
-        #expect(mock.addAssetCalls.isEmpty)
+    }
+
+    /// One survivor is proof enough, whether an album or a photo, so a collection whose album
+    /// and photos were deleted does not make the whole library look like the wrong one.
+    @Test func oneSurvivingAlbumOrPhotoRecognizesTheLibrary() async throws {
+        let withAlbum = MockPhotoLibrary()
+        withAlbum.existingAssets = []
+        withAlbum.albumContents["alb-2"] = []
+        try await LibraryRecognition.check(
+            photoKit: withAlbum, albums: ["alb-1", "alb-2"], assets: ["a/L0/001"])
+
+        let withPhoto = MockPhotoLibrary()
+        withPhoto.existingAssets = ["b"]
+        try await LibraryRecognition.check(
+            photoKit: withPhoto, albums: ["alb-1"], assets: ["a/L0/001", "b/L0/001"])
+    }
+
+    /// A catalog that has published nothing gives nothing to look for, which is not a reason
+    /// to refuse.
+    @Test func nothingToLookForIsNotARefusal() async throws {
+        let mock = MockPhotoLibrary()
+        mock.existingAssets = []
+        try await LibraryRecognition.check(photoKit: mock, albums: [], assets: [])
+    }
+
+    /// The command line the plugin sends: albums as repeated options, photos as arguments.
+    @Test func recognizeTakesAlbumsAsOptionsAndPhotosAsArguments() throws {
+        let command = try RecognizeCommand.parse(
+            ["--album", "a/L0/040", "--album", "b/L0/040", "x/L0/001", "y/L0/001"])
+        #expect(command.albums == ["a/L0/040", "b/L0/040"])
+        #expect(command.assets == ["x/L0/001", "y/L0/001"])
     }
 
     // MARK: - Reuse

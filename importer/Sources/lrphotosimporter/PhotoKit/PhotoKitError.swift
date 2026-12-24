@@ -20,12 +20,12 @@ enum PhotoKitError: Error, LocalizedError, Sendable {
     /// Album not found in library
     case albumNotFound(identifier: String)
 
-    /// Neither the album nor any photo it should hold is in the library.
+    /// The library holds none of the albums and photos Lightroom has published.
     ///
-    /// What Photos being on a different library looks like. Kept apart from a deleted album,
-    /// which the plugin answers by making another: doing that in the wrong library would cut
-    /// the collection off from its real album.
-    case albumAndPhotosNotFound(identifier: String)
+    /// What Photos being on a different library looks like. The plugin makes a missing album
+    /// again on the understanding that it was deleted, and there every album is missing:
+    /// making them again would replace each collection's record of its real album.
+    case libraryNotRecognized
 
     /// Import failed
     case importFailed(path: URL, reason: String)
@@ -86,9 +86,11 @@ enum PhotoKitError: Error, LocalizedError, Sendable {
             return "Asset not found: \(id)"
         case .albumNotFound(let id):
             return "Album not found: \(id)"
-        case .albumAndPhotosNotFound:
-            return "Neither the album nor any of its photos are in the Photos library, so nothing "
-                + "was changed. Check that Photos is using the library you publish to."
+        case .libraryNotRecognized:
+            return "Photos does not have the albums or photos Lightroom has published, so nothing "
+                + "was changed. If Photos is using a different library, switch it back and "
+                + "reconcile again. If they were deleted in Photos, mark the photos to republish "
+                + "and publish them."
         case .importFailed(let path, let reason):
             return "Failed to import \(path.lastPathComponent): \(reason)"
         case .deleteFailed(let ids, let reason):
@@ -130,8 +132,8 @@ enum PhotoKitError: Error, LocalizedError, Sendable {
             return "ASSET_NOT_FOUND"
         case .albumNotFound:
             return "ALBUM_NOT_FOUND"
-        case .albumAndPhotosNotFound:
-            return "ALBUM_AND_PHOTOS_NOT_FOUND"
+        case .libraryNotRecognized:
+            return "LIBRARY_NOT_RECOGNIZED"
         case .importFailed:
             return "IMPORT_FAILED"
         case .deleteFailed:

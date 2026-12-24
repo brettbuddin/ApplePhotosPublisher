@@ -384,6 +384,32 @@ function M.syncAlbum(identifier, assetIdentifiers)
     return runCollectionCommand('album sync', arguments)
 end
 
+--- Check that Photos holds at least one of these albums or photos.
+---
+--- Identifiers only mean something in the library that issued them, so the helper finding
+--- none of them is how Photos being on a different library shows up. That fails with
+--- LIBRARY_NOT_RECOGNIZED. With nothing to look for there is nothing to conclude, which
+--- passes without a launch.
+---
+--- @param albumIdentifiers table Album identifiers recorded on collections
+--- @param assetIdentifiers table Asset identifiers recorded on photos
+--- @return table Result table with status, or errorCode/errorMessage
+function M.recognizeLibrary(albumIdentifiers, assetIdentifiers)
+    if #albumIdentifiers == 0 and #assetIdentifiers == 0 then
+        return { status = STATUS_SUCCESS }
+    end
+
+    local arguments = { 'recognize' }
+    for _, albumIdentifier in ipairs(albumIdentifiers) do
+        table.insert(arguments, '--album')
+        table.insert(arguments, albumIdentifier)
+    end
+    for _, assetIdentifier in ipairs(assetIdentifiers) do
+        table.insert(arguments, assetIdentifier)
+    end
+    return runCollectionCommand('library check', arguments)
+end
+
 --- Whether a result describes a missing Photos library permission.
 --- @param result table A result table from importPhotos or deletePhotos
 --- @return boolean
