@@ -124,6 +124,28 @@ struct AlbumMembershipTests {
         #expect(mock.addAssetCalls.isEmpty)
     }
 
+    /// An album missing along with every photo it should hold is what a different library
+    /// looks like, so it is reported apart from a deleted album and the plugin does not make
+    /// another. One surviving photo is enough to say the library is the right one.
+    @Test(arguments: [
+        (["a", "b/L0/001"], [String](), "ALBUM_AND_PHOTOS_NOT_FOUND"),
+        (["a", "b/L0/001"], ["b"], "ALBUM_NOT_FOUND"),
+        ([String](), [String](), "ALBUM_NOT_FOUND"),
+    ])
+    func syncTellsADeletedAlbumFromAMissingLibrary(
+        assets: [String], existing: [String], code: String
+    ) async throws {
+        let mock = MockPhotoLibrary()
+        mock.existingAssets = Set(existing)
+        do {
+            try await AlbumSync.apply(photoKit: mock, identifier: "deleted", assets: assets)
+            Issue.record("a missing album should be an error")
+        } catch let error as PhotoKitError {
+            #expect(error.code == code)
+        }
+        #expect(mock.addAssetCalls.isEmpty)
+    }
+
     // MARK: - Reuse
 
     /// A photo merely added to another collection keeps its asset, so the collections already

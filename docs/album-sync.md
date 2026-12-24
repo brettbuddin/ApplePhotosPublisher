@@ -389,6 +389,15 @@ and matching by name there would silently absorb an unrelated album the user hap
 called "Family 2026". The tradeoff is that an album deleted in Photos comes back empty rather
 than reconnecting, and refills over subsequent publishes or in one step via reconcile.
 
+Reconcile makes a deleted album again, but only while Photos still has at least one of the
+collection's photos. An album missing along with every photo it should hold is what Photos
+being on a different library looks like. Making the album there would replace the recorded
+identifier of the real one, which would then be unmanaged and gain a second album beside it
+once the library was switched back. The helper reports that case as
+`ALBUM_AND_PHOTOS_NOT_FOUND`, and reconcile fails for that collection without changing
+anything. An empty collection gives nothing to check, so its album is still made again, and
+the summary says how many were.
+
 Reconcile is the repair for identifiers as well as membership. It sets the album to the assets
 its photos have, points every collection that drifted at the asset its photo holds, adopts a
 `remoteId` onto a photo that has none, which is the state a catalog published before

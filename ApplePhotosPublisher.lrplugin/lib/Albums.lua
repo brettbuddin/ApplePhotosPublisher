@@ -463,6 +463,10 @@ function M.reconcile(collection)
     logger:info('Reconciling ' .. name .. ' (' .. #identifiers .. ' photos)')
     local result = Importer.syncAlbum(albumIdentifier, identifiers)
     local recreated = false
+    -- Only for an album that is missing while its photos are not. The helper reports an album
+    -- missing along with every photo it should hold under another code, and that one stays a
+    -- failure: it is what Photos being on a different library looks like, where a new album
+    -- would take the place of the real one in the catalog.
     if Importer.isAlbumMissing(result) then
         -- Deleted in Photos. The collection is still here, so its album should be too.
         logger:info('The album for ' .. name .. ' was deleted in Photos, making another')
@@ -495,8 +499,9 @@ function M.reconcile(collection)
 
     result.adopted = #adoptions
     result.repointed = #repoints
-    -- Reported, because a missing album is not always a deleted one: with Photos on another
-    -- library every album is missing, and making them all again should not pass unremarked.
+    -- Reported so the caller can say so. An empty collection gives the helper no photos to
+    -- look for, so its album is made again without knowing whether it was deleted or Photos
+    -- is on another library.
     result.recreated = recreated
 
     -- Last, and only once the album is right: a failure before this point leaves assets that

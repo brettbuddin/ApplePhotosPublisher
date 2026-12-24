@@ -55,6 +55,12 @@ enum AlbumSync {
         // An absent album reads as an empty one, which would pass for success when there is
         // nothing to add to it.
         guard await photoKit.albumExists(identifier: identifier) else {
+            // A deleted album leaves its photos behind, and the plugin makes another. With
+            // the photos gone as well, this is more likely a different library, where another
+            // album would be the wrong one. An empty collection gives nothing to go on.
+            if !assets.isEmpty, !(await anyExist(assets, in: photoKit)) {
+                throw PhotoKitError.albumAndPhotosNotFound(identifier: identifier)
+            }
             throw PhotoKitError.albumNotFound(identifier: identifier)
         }
 
@@ -75,6 +81,16 @@ enum AlbumSync {
                 FileHandle.standardError.write(Data(msg.utf8))
             }
         }
+    }
+
+    /// Whether Photos still has at least one of these assets.
+    private static func anyExist(_ assets: [String], in photoKit: any PhotoLibrary) async -> Bool {
+        for asset in assets {
+            if await photoKit.assetExists(identifier: asset.uuidPrefix) {
+                return true
+            }
+        }
+        return false
     }
 }
 

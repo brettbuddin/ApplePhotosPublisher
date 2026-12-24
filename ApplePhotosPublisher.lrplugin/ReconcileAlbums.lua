@@ -137,8 +137,8 @@ LrTasks.startAsyncTask(function()
         local summary = 'Updated ' .. counted(reconciled, 'album', 'albums')
             .. ' in Apple Photos to match Lightroom.'
         if recreated > 0 then
-            -- Said outright, since it is also what Photos being on a different library looks
-            -- like, and there the new albums are empty.
+            -- Said outright. For an empty collection a deleted album cannot be told from
+            -- Photos being on a different library, where the new album is the wrong one.
             summary = summary .. '\n\nMade ' .. counted(recreated, 'album', 'albums')
                 .. ' again that Photos no longer had.'
         end

@@ -50,7 +50,7 @@ Album deletion goes through the same macOS confirmation dialog as photo deletion
 
 Lightroom only reports what changed, so an album can drift out of step with its collection: one created for a collection whose photos were published earlier starts out empty, and editing an album directly in Photos is invisible to Lightroom.
 
-**Library > Plug-in Extras > Reconcile Apple Photos Albums** sets each album's photos to exactly what its collection holds. It reconciles the published collections selected in the panel, or every one of them when nothing is selected. If an album was deleted in Photos, this makes it again.
+**Library > Plug-in Extras > Reconcile Apple Photos Albums** sets each album's photos to exactly what its collection holds. It reconciles the published collections selected in the panel, or every one of them when nothing is selected. If an album was deleted in Photos, this makes it again. It leaves a collection alone when none of its photos are in Photos either, since that usually means Photos is using a different library.
 
 ### Removing Photos
 

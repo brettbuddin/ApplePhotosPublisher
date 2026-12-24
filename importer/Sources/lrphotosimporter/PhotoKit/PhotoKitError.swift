@@ -20,6 +20,13 @@ enum PhotoKitError: Error, LocalizedError, Sendable {
     /// Album not found in library
     case albumNotFound(identifier: String)
 
+    /// Neither the album nor any photo it should hold is in the library.
+    ///
+    /// What Photos being on a different library looks like. Kept apart from a deleted album,
+    /// which the plugin answers by making another: doing that in the wrong library would cut
+    /// the collection off from its real album.
+    case albumAndPhotosNotFound(identifier: String)
+
     /// Import failed
     case importFailed(path: URL, reason: String)
 
@@ -79,6 +86,9 @@ enum PhotoKitError: Error, LocalizedError, Sendable {
             return "Asset not found: \(id)"
         case .albumNotFound(let id):
             return "Album not found: \(id)"
+        case .albumAndPhotosNotFound:
+            return "Neither the album nor any of its photos are in the Photos library, so nothing "
+                + "was changed. Check that Photos is using the library you publish to."
         case .importFailed(let path, let reason):
             return "Failed to import \(path.lastPathComponent): \(reason)"
         case .deleteFailed(let ids, let reason):
@@ -120,6 +130,8 @@ enum PhotoKitError: Error, LocalizedError, Sendable {
             return "ASSET_NOT_FOUND"
         case .albumNotFound:
             return "ALBUM_NOT_FOUND"
+        case .albumAndPhotosNotFound:
+            return "ALBUM_AND_PHOTOS_NOT_FOUND"
         case .importFailed:
             return "IMPORT_FAILED"
         case .deleteFailed:

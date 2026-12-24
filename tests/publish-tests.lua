@@ -148,7 +148,16 @@ modulesByPath['lib/Shell'] = {
             for i = 2, #arguments do library[arguments[i]] = nil end
             xml = '<deleteResult><status>success</status></deleteResult>'
         elseif arguments[2] ~= 'ensure' and albums[arguments[4]] == false then
-            xml = '<collectionResult><status>error</status><errorCode>ALBUM_NOT_FOUND</errorCode>'
+            -- As the helper does, a sync tells an album that was deleted from one that is
+            -- missing along with every photo it should hold.
+            local code = 'ALBUM_NOT_FOUND'
+            if arguments[2] == 'sync' and #arguments > 4 then
+                code = 'ALBUM_AND_PHOTOS_NOT_FOUND'
+                for i = 5, #arguments do
+                    if library[arguments[i]] then code = 'ALBUM_NOT_FOUND' end
+                end
+            end
+            xml = '<collectionResult><status>error</status><errorCode>' .. code .. '</errorCode>'
                 .. '</collectionResult>'
         elseif arguments[2] ~= 'ensure' and albums[arguments[4]] == 'broken' then
             xml = '<collectionResult><status>error</status><errorCode>COLLECTION_FAILED</errorCode>'
@@ -446,6 +455,29 @@ do
     dofile(ROOT .. 'ReconcileAlbums.lua')
     assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
     assert(dialogText:find('Made 1 album again that Photos no longer had.', 1, true), dialogText)
+end
+
+-- An album missing along with every photo it should hold is not made again. That is what
+-- Photos being on a different library looks like, and a new album there would take the real
+-- one's place in the catalog. One surviving photo says the library is the right one.
+do
+    albums = { ['real-album'] = false }
+    library = { ['still-here'] = true }
+    local away = newCollection('Away',
+        { newPublishedPhoto(newPhoto('not-here'), 'not-here') }, 'real-album')
+    local partly = newCollection('Partly', { newPublishedPhoto(newPhoto('not-here-either'),
+        'not-here-either'), newPublishedPhoto(newPhoto('still-here'), 'still-here') }, 'real-album')
+    newCatalog({ away }, { away })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(away.remoteId == 'real-album', 'the recorded album is kept for the library it is in')
+    assert(table.concat(commands, '|') == 'album sync --identifier real-album not-here',
+        table.concat(commands, '|'))
+    assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
+    assert(dialogText:find('Updated 0 albums', 1, true) and not dialogText:find('again', 1, true))
+
+    newCatalog({ partly }, { partly })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(partly.remoteId == 'made-album' and dialogs[#dialogs] == 'Albums reconciled')
 end
 
 -- Any other failure is still a failure, and must leave a superseded copy something can name.

@@ -43,6 +43,17 @@ struct PhotoKitErrorTests {
         #expect(!message.contains("couldn’t be completed"))
     }
 
+    /// The plugin makes a deleted album again, so an album missing along with its photos needs
+    /// its own code, and a message that points at the library and not at the album.
+    @Test func albumAndPhotosNotFoundHasItsOwnCodeAndMessage() throws {
+        let error = PhotoKitError.albumAndPhotosNotFound(identifier: "a")
+        #expect(error.code == "ALBUM_AND_PHOTOS_NOT_FOUND")
+        #expect(error.code != PhotoKitError.albumNotFound(identifier: "a").code)
+        let message = try #require(error.errorDescription)
+        #expect(message.contains("nothing was changed"))
+        #expect(message.contains("library you publish to"))
+    }
+
     @Test func collectionErrorCodes() {
         #expect(PhotoKitError.folderNotFound(identifier: "f").code == "FOLDER_NOT_FOUND")
         #expect(PhotoKitError.operationNotPermitted(identifier: "a", operation: "renaming").code
