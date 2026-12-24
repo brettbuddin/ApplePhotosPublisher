@@ -439,6 +439,13 @@ do
     newCatalog({ stays }, { stays })
     dofile(ROOT .. 'ReconcileAlbums.lua')
     assert(not dialogText:find('again', 1, true), dialogText)
+
+    -- Made again and then failing still counts, since the new album is in Photos either way.
+    albums = { ['gone-3'] = false, ['made-album'] = 'broken' }
+    newCatalog({ newCollection('Three', {}, 'gone-3') })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
+    assert(dialogText:find('Made 1 album again that Photos no longer had.', 1, true), dialogText)
 end
 
 -- Any other failure is still a failure, and must leave a superseded copy something can name.

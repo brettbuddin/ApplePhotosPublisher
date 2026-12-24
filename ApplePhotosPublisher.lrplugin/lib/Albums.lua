@@ -475,6 +475,8 @@ function M.reconcile(collection)
         recreated = true
     end
     if result.status ~= Importer.STATUS_SUCCESS then
+        -- The new album is in Photos whether or not it could be filled.
+        result.recreated = recreated
         return result
     end
 
@@ -503,6 +505,7 @@ function M.reconcile(collection)
         logger:info('Deleting ' .. #superseded .. ' superseded assets')
         local deleted = Importer.deletePhotos(superseded)
         if deleted.status ~= Importer.STATUS_SUCCESS then
+            deleted.recreated = recreated
             return deleted
         end
         result.deleted = deleted.deletedCount

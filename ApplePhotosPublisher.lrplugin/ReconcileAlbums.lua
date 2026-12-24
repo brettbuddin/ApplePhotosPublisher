@@ -103,6 +103,8 @@ LrTasks.startAsyncTask(function()
         local recreated = 0
         for _, collection in ipairs(collections) do
             local result = Albums.reconcile(collection)
+            -- Counted even when the rest failed, since the new album is in Photos either way.
+            recreated = recreated + (result.recreated and 1 or 0)
             if result.status == Importer.STATUS_SUCCESS then
                 if result.skipped then
                     -- The default collection has no album, so it is not one of the albums
@@ -110,7 +112,6 @@ LrTasks.startAsyncTask(function()
                     skipped = skipped + 1
                 else
                     reconciled = reconciled + 1
-                    recreated = recreated + (result.recreated and 1 or 0)
                     repointed = repointed + (result.repointed or 0)
                     deleted = deleted + (result.deleted or 0)
                 end
