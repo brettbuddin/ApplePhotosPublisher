@@ -68,6 +68,7 @@ modules.LrXml = {
 
 -- The Photos library, and the helper that works on it.
 local library = {}
+local memberships = {} -- asset identifier -> the album identifiers holding it
 local commands = {}
 local imported = 0
 
@@ -82,6 +83,10 @@ local function runImport(manifestPath)
     local file = assert(io.open(manifestPath, 'r'))
     local manifest = parseXml(file:read('*a'))
     file:close()
+    local album
+    for _, block in ipairs(manifest.children) do
+        if block:name() == 'album' then album = childText(block, 'identifier') end
+    end
     local results = {}
     for _, block in ipairs(manifest.children) do
         for _, photo in ipairs(block:name() == 'photos' and block.children or {}) do
@@ -92,13 +97,27 @@ local function runImport(manifestPath)
                 body = '<status>error</status><errorCode>REUSE_MISSING</errorCode>'
             else
                 local identifier = reuse
+                local restored = ''
                 if not reuse then
                     imported = imported + 1
                     identifier = 'imported-' .. imported
                     library[identifier] = true
+                    memberships[identifier] = {}
+                    -- An import joins the albums of the asset it replaces, and reports them. A
+                    -- deleted one is in none.
+                    local previous = childText(photo, 'previousIdentifier')
+                    for name in pairs(library[previous] and memberships[previous] or {}) do
+                        memberships[identifier][name] = true
+                        restored = restored .. '<album><identifier>' .. name .. '</identifier></album>'
+                    end
+                end
+                if album then
+                    memberships[identifier] = memberships[identifier] or {}
+                    memberships[identifier][album] = true
                 end
                 body = '<status>success</status><localIdentifier>' .. identifier
                     .. '</localIdentifier><url>photos:x</url>'
+                    .. (restored ~= '' and '<albumsRestored>' .. restored .. '</albumsRestored>' or '')
             end
             table.insert(results, '<result id="' .. childText(photo, 'id') .. '" path="'
                 .. (path or '') .. '">' .. body .. '</result>')
@@ -270,6 +289,7 @@ assert(not attempt.failure and library[attempt.recorded])
 -- An ordinary republish passes memberships on, so there the flag is cleared.
 local usual = newPhoto('usual')
 library['usual'] = true
+memberships['usual'] = { ['third-album'] = true, ['fourth-album'] = true }
 local usualFirst, usualSecond = newPublishedPhoto(usual, 'usual'), newPublishedPhoto(usual, 'usual')
 usualFirst.edited, usualSecond.edited = true, true
 local third = newCollection('Third', { usualFirst }, 'third-album')
@@ -277,6 +297,55 @@ newCatalog({ third, newCollection('Fourth', { usualSecond }, 'fourth-album') })
 attempt = publish(third, { usual })[1]
 assert(usualSecond.remoteId == attempt.recorded and not usualSecond.edited)
 print('PASS: a photo deleted in Photos imports again on the next publish')
+
+-- With two albums left behind, publishing one of them does not answer for the other. The
+-- replacement inherits the albums of the copy before it, and that copy was never in the second.
+do
+    library, memberships = {}, {}
+    local lost = newPhoto('deleted')
+    local inKept, inOther = newPublishedPhoto(lost, 'deleted'), newPublishedPhoto(lost, 'deleted')
+    local inAdded = {}
+    local kept = newCollection('Kept', { inKept }, 'kept-album')
+    local otherAlbum = newCollection('Other', { inOther }, 'other-album')
+    local added = newCollection('Added', inAdded, 'added-album')
+    newCatalog({ kept, otherAlbum, added })
+
+    publish(added, { lost })
+    local copy = publish(added, { lost })[1]
+    assert(inKept.edited and inOther.edited, 'neither album holds the new asset yet')
+    -- What Lightroom records for the collection that published.
+    table.insert(inAdded, newPublishedPhoto(lost, copy.recorded))
+
+    copy = publish(kept, { lost })[1]
+    inKept.remoteId, inKept.edited = copy.recorded, false
+    assert(memberships[copy.recorded]['added-album'] and memberships[copy.recorded]['kept-album'])
+    assert(not inAdded[1].edited, 'the replacement inherited that album, so it is current')
+    assert(not memberships[copy.recorded]['other-album'])
+    assert(inOther.edited, 'the other album still has no copy, so it keeps asking to publish')
+
+    copy = publish(otherAlbum, { lost })[1]
+    assert(memberships[copy.recorded]['other-album'] and memberships[copy.recorded]['kept-album']
+        and memberships[copy.recorded]['added-album'])
+    assert(not inKept.edited and not inAdded[1].edited)
+end
+
+-- The default collection has no album to be missing from, so it is not left asking for a
+-- publish that would only replace the asset again.
+do
+    library, memberships = {}, {}
+    local lost = newPhoto('deleted')
+    local inDefault = newPublishedPhoto(lost, 'deleted')
+    local default = newCollection('Apple Photos', { inDefault })
+    function default:getCollectionInfoSummary() return { isDefaultCollection = true } end
+    local added = newCollection('Added', {}, 'added-album')
+    newCatalog({ default, added })
+
+    publish(added, { lost })
+    assert(inDefault.edited, 'marked so that the next publish stops reusing the dead asset')
+    local copy = publish(added, { lost })[1]
+    assert(inDefault.remoteId == copy.recorded and not inDefault.edited)
+end
+print('PASS: only the albums that got the new asset stop asking to publish')
 
 -- Reconcile only touches this plugin's collections, whatever is selected in the panel.
 local flickrPhoto = newPhoto()

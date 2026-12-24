@@ -315,8 +315,8 @@ function M.syncIdentifiers(catalog, repoints)
             -- These collections now reference the asset that was just published, and their
             -- albums already hold it because membership was restored onto it. They are
             -- current, so clear the flag the replacement set on the photo rather than
-            -- leaving them asking to republish work that is already done. The exception is an
-            -- asset that inherited no memberships: publishing is what files it in their albums.
+            -- leaving them asking to republish work that is already done. The exception is a
+            -- collection whose album did not get the asset: publishing is what files it there.
             repoint.publishedPhoto:setEditedFlag(repoint.needsPublish == true)
         end
     end)
