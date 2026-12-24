@@ -241,12 +241,38 @@ end
 local function describeMissing(result)
     local parts = {}
     for _, album in ipairs(result.albumsFailed) do
-        table.insert(parts, 'album "' .. (album.title or 'Untitled') .. '"')
+        -- The helper sends an album with no title as an empty one.
+        local title = album.title
+        if not title or title == '' then
+            title = 'Untitled'
+        end
+        table.insert(parts, 'album "' .. title .. '"')
     end
     if result.favoriteFailed then
         table.insert(parts, 'favorite')
     end
     return #parts > 0 and table.concat(parts, ', ') or nil
+end
+
+--- Whether the copy a photo replaced is the only record of something it had.
+---
+--- Its favorite status is, and so are the albums it was in. The album being published to is
+--- not: the collection says the photo belongs there, so reconciling puts it back, and a photo
+--- new to the collection was never in that album to begin with.
+---
+--- @param result table A successful per-photo result from the helper
+--- @param targetUuid string|nil The UUID of the album being published to
+--- @return boolean
+local function onlyOldCopyRecords(result, targetUuid)
+    if result.favoriteFailed then
+        return true
+    end
+    for _, album in ipairs(result.albumsFailed) do
+        if not targetUuid or Albums.albumUuid(album.identifier) ~= targetUuid then
+            return true
+        end
+    end
+    return false
 end
 
 --- Batch-imports rendered photos into Apple Photos.
@@ -300,6 +326,9 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
     local batchResult = Importer.importPhotos(batchPhotos, context.album)
 
     if batchResult.status == Importer.STATUS_SUCCESS then
+        -- The album the helper filed the batch into, which it may only just have made.
+        local targetUuid = Albums.albumUuid((batchResult.album and batchResult.album.identifier)
+            or (context.album and context.album.identifier))
         for _, rp in ipairs(renditionPhotos) do
             local result = batchResult.results[rp.id]
 
@@ -316,22 +345,27 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
                 local superseded = Albums.supersededAssets(
                     context.index, rp.photo, result.localIdentifier)
                 local missing = describeMissing(result)
+                local keepPrevious = onlyOldCopyRecords(result, targetUuid)
                 local kept = nil
+                local replaced = {}
                 for _, remoteId in ipairs(superseded) do
-                    if missing and remoteId == rp.previousIdentifier then
+                    if keepPrevious and remoteId == rp.previousIdentifier then
                         -- The only record of the albums and favorite status that did not make
                         -- it onto the new copy, so it is not ours to throw away.
                         kept = remoteId
                         outcome.kept = outcome.kept + 1
                     else
                         table.insert(outcome.superseded, remoteId)
+                        table.insert(replaced, remoteId)
                     end
                 end
                 if missing then
+                    -- Named as the dialog names it, which sends the reader here for the
+                    -- photos it had no room to list.
                     local name = rp.photo:getFormattedMetadata('fileName') or 'A photo'
                     table.insert(outcome.incomplete, name .. ': ' .. missing)
-                    logger:error('Could not restore ' .. missing .. ' on ' .. result.localIdentifier
-                        .. (kept and (', keeping ' .. kept) or ''))
+                    logger:error('Could not restore ' .. missing .. ' on ' .. name .. ' ('
+                        .. result.localIdentifier .. ')' .. (kept and (', keeping ' .. kept) or ''))
                 end
 
                 -- The other collections publishing this photo are told about the asset
@@ -361,8 +395,8 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
                     outcome.published = outcome.published + 1
                     line = 'Published photo -> ' .. result.localIdentifier
                 end
-                if #superseded > 0 then
-                    line = line .. ', replacing ' .. table.concat(superseded, ' ')
+                if #replaced > 0 then
+                    line = line .. ', replacing ' .. table.concat(replaced, ' ')
                 end
                 logger:info(line)
             else

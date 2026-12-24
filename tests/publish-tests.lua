@@ -713,3 +713,41 @@ assert(table.concat(logLines, '\n'):find('(f1 e1 were not deleted): aborted', 1,
     table.concat(logLines, '\n'))
 catalog.busy, deleteFailure = nil, nil
 print('PASS: the record of old copies survives overlapping, failed and delayed writes')
+
+-- The album being published to refusing a photo loses nothing its old copy records, so the
+-- old copy goes as usual. The user still hears about the album.
+library = { early = true }
+memberships = { early = { ['held-album'] = true } }
+local moved = newPhoto('early')
+local movedRow = newPublishedPhoto(moved, 'early')
+movedRow.edited = true
+local fresh = newCollection('Fresh', {}, 'fresh-album/L0/040')
+newCatalog({ newCollection('Held', { movedRow }, 'held-album'), fresh })
+restoreFailure = '<albumsFailed><album><identifier>fresh-album/L0/040</identifier>'
+    .. '<title>Fresh</title></album></albumsFailed>'
+dialogs = {}
+attempt = publish(fresh, { moved })[1]
+assert(not attempt.failure and not library.early, 'the old copy held nothing the new one lacks')
+assert(#dialogs == 1 and dialogText:find('album "Fresh"', 1, true), dialogText)
+assert(not dialogText:find('have been kept', 1, true), dialogText)
+
+-- A lost favorite does keep the old copy. The log names the photo as the dialog does, and
+-- does not say the kept copy was replaced. An album without a title still gets a name.
+library = { was = true }
+local starred = newPhoto('was')
+local starredRow = newPublishedPhoto(starred, 'was')
+starredRow.edited = true
+local stars = newCollection('Stars', { starredRow }, 'stars-album')
+newCatalog({ stars })
+restoreFailure = '<favoriteFailed>true</favoriteFailed><albumsFailed><album>'
+    .. '<identifier>nameless</identifier><title></title></album></albumsFailed>'
+logLines = {}
+attempt = publish(stars, { starred })[1]
+restoreFailure = ''
+local log = table.concat(logLines, '\n')
+assert(library.was and dialogText:find('have been kept', 1, true), dialogText)
+assert(dialogText:find('album "Untitled", favorite', 1, true), dialogText)
+assert(log:find('on IMG_' .. starred.localIdentifier .. ' (' .. attempt.recorded
+    .. '), keeping was', 1, true), log)
+assert(not log:find('replacing was', 1, true), 'a kept copy was not replaced')
+print('PASS: an old copy is kept only for what it alone records')
