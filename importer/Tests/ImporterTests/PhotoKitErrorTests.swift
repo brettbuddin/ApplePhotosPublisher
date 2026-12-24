@@ -43,6 +43,17 @@ struct PhotoKitErrorTests {
         #expect(!message.contains("couldn’t be completed"))
     }
 
+    /// The message is all the user sees, and either of two things may have happened, so it
+    /// has to say what to do about each.
+    @Test func libraryNotRecognizedHasItsOwnCodeAndMessage() throws {
+        let error = PhotoKitError.libraryNotRecognized
+        #expect(error.code == "LIBRARY_NOT_RECOGNIZED")
+        let message = try #require(error.errorDescription)
+        #expect(message.contains("was not made again"))
+        #expect(message.contains("different library"))
+        #expect(message.contains("deleted in Photos"))
+    }
+
     @Test func collectionErrorCodes() {
         #expect(PhotoKitError.folderNotFound(identifier: "f").code == "FOLDER_NOT_FOUND")
         #expect(PhotoKitError.operationNotPermitted(identifier: "a", operation: "renaming").code

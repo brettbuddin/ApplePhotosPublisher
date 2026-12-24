@@ -20,6 +20,14 @@ enum PhotoKitError: Error, LocalizedError, Sendable {
     /// Album not found in library
     case albumNotFound(identifier: String)
 
+    /// The library holds too few of the photos Lightroom has published to be the one it
+    /// publishes to.
+    ///
+    /// What Photos being on a different library looks like. The plugin makes a missing album
+    /// again on the understanding that it was deleted, and there every album is missing:
+    /// making them again would replace each collection's record of its real album.
+    case libraryNotRecognized
+
     /// Import failed
     case importFailed(path: URL, reason: String)
 
@@ -79,6 +87,11 @@ enum PhotoKitError: Error, LocalizedError, Sendable {
             return "Asset not found: \(id)"
         case .albumNotFound(let id):
             return "Album not found: \(id)"
+        case .libraryNotRecognized:
+            return "Photos has too few of the photos Lightroom has published to be sure it is the "
+                + "library you publish to, so the missing album was not made again. If Photos is "
+                + "using a different library, switch it back and reconcile again. If the photos "
+                + "were deleted in Photos, mark them to republish and publish them."
         case .importFailed(let path, let reason):
             return "Failed to import \(path.lastPathComponent): \(reason)"
         case .deleteFailed(let ids, let reason):
@@ -120,6 +133,8 @@ enum PhotoKitError: Error, LocalizedError, Sendable {
             return "ASSET_NOT_FOUND"
         case .albumNotFound:
             return "ALBUM_NOT_FOUND"
+        case .libraryNotRecognized:
+            return "LIBRARY_NOT_RECOGNIZED"
         case .importFailed:
             return "IMPORT_FAILED"
         case .deleteFailed:

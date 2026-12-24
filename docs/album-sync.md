@@ -90,9 +90,10 @@ What follows from keying on the photo instead:
   anything, so its identifier goes into the catalog property `leftoverCopies`. The next publish
   that replaces an asset, or the next reconcile, deletes it along with the rest. One that a
   collection names again, as undoing a publish can cause, is left alone.
-- Re-pointing. Every other collection publishing the photo is set to the new identifier and has
-  its edited flag cleared, in one transaction for the whole batch, before the assets they were
-  holding are deleted.
+- Re-pointing. Every other collection publishing the photo is set to the new identifier, in one
+  transaction for the whole batch, before the assets they were holding are deleted. Its edited
+  flag is cleared when its album got the new asset, which the helper reports as a restored
+  membership, and left set when it did not, so the collection keeps asking to publish.
 - Removal. Whether an asset may be deleted is a question about its photo: delete only once no
   collection in the plugin still publishes it. Lightroom names assets rather than photos in
   that callback, so each identifier is resolved back to its photo first.
@@ -107,12 +108,12 @@ its master's asset with it.
 
 Reuse skips the render on the strength of an identifier. If that asset was deleted in Photos in
 the meantime, there is no file to fall back to, so the helper reports `REUSE_MISSING`, the photo
-fails, and the plugin forgets the identifier and marks the photo for republish in every collection
-publishing it. Forgetting alone is not enough: the other collections still name the dead asset and
-would offer it for reuse again. The next publish renders and imports it. The other collections stay
-marked until they are published too, since the new asset had no album memberships to inherit and
-only publishing files it in their albums. This is
-reachable by deleting a photo in Photos and then adding it to another collection in Lightroom.
+fails, and the plugin forgets the identifier and marks the photo for republish in every
+collection publishing it. Forgetting alone is not enough: the other collections still name the
+dead asset and would offer it for reuse again. The next publish renders and imports it. The new
+asset had no album memberships to inherit, so each other collection with an album stays marked
+until it is published too, which is what files the asset there. This is reachable by deleting a
+photo in Photos and then adding it to another collection in Lightroom.
 
 ## Lightroom side
 
@@ -319,11 +320,12 @@ about what it changed.
   </album>
   <photos>
     <photo>
+      <id>48213</id>
       <path>/var/folders/…/x.jpg</path>
       <previousIdentifier>A3E9…/L0/001</previousIdentifier>
     </photo>
     <photo>
-      <path>/var/folders/…/y.jpg</path>
+      <id>48217</id>
       <reuseIdentifier>B7D1…/L0/001</reuseIdentifier>
     </photo>
   </photos>
@@ -332,7 +334,12 @@ about what it changed.
 
 `<folders>` is ordered outermost first and is absent for a top-level collection. Any
 identifier may be absent or stale. `<reuseIdentifier>` means the asset already exists and only
-needs album membership.
+needs album membership, so that photo was not rendered and has no `<path>`.
+
+`<id>` is the photo's `localIdentifier` in the Lightroom catalog. The helper does not interpret
+it: each `<result>` carries it back as its `id` attribute, and that is how the plugin knows
+whose result is whose. A path cannot do that job, because nothing makes two photos' paths
+differ.
 
 ### Result schema
 
@@ -361,12 +368,16 @@ folder ensure --name <name> [--identifier <id>] [--parent <id>]
 folder rename --identifier <id> --name <name>
 folder delete --identifier <id>
 folder move   --identifier <id> [--folder <id>]
+recognize     <assetId>...
 ```
 
 `folder move` takes an album as readily as a folder, since reparenting is the same operation
 either way.
 
 `album sync` is the reconcile path: it sets membership to exactly the assets listed.
+
+`recognize` changes nothing. It reports whether Photos holds at least half of the photos named,
+which is how reconcile tells the library it publishes to from another one.
 
 Removal needs at most two launches: `album remove` for the memberships, then the existing
 `delete` for orphaned assets. Only the second prompts.
@@ -387,6 +398,34 @@ Nothing is adopted by name. Albums all sit at the top level now that collection 
 and matching by name there would silently absorb an unrelated album the user happens to have
 called "Family 2026". The tradeoff is that an album deleted in Photos comes back empty rather
 than reconnecting, and refills over subsequent publishes or in one step via reconcile.
+
+Reconcile makes a deleted album again, and says in its summary how many it made. On a
+different library every album is missing, so before it makes one again it checks that this is
+the library the catalog has been publishing to. Making the albums again there would replace
+each collection's record of its real one, which would then be unmanaged and gain a second
+album beside it once the library was switched back.
+
+Which library this is, is a question about the library, so the answer comes from the whole
+catalog and is asked for once per run, the first time an album would be made again. The plugin
+sends `recognize` up to 100 photos: an even share from every collection, spread through each
+one and not taken from its start. Identifiers only mean something in the library that issued
+them, so the helper passes the library when it holds at least half of them and otherwise
+answers `LIBRARY_NOT_RECOGNIZED`.
+
+Half, not any, because a single publish made while Photos was on the wrong library leaves a
+photo there. Albums are not counted at all: they are what gets deleted in the right library
+and made again in the wrong one. A catalog with no published photos gives nothing to judge by,
+and that passes.
+
+When the catalog at large fails, the collection's own photos get the same test. If Photos has
+half of what goes in the album, the album belongs there whatever became of the rest, so a
+catalog Photos has mostly been emptied of does not keep a healthy collection from getting its
+album back. Otherwise reconcile fails for that collection and the run stops, since the answer
+would be the same for every collection after it. The message covers both causes: a different
+library, or photos deleted in Photos.
+
+A run with no album to make again never asks. Publishing does not make this check either. It
+still makes a missing album again, as described above.
 
 Reconcile is the repair for identifiers as well as membership. It sets the album to the assets
 its photos have, points every collection that drifted at the asset its photo holds, adopts a
