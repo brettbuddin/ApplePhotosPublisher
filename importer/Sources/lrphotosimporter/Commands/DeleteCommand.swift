@@ -12,10 +12,19 @@ struct DeleteCommand: AsyncParsableCommand {
     )
 
     @Argument(help: "Local identifiers of photos to delete")
-    var identifiers: [String]
+    var identifiers: [String] = []
+
+    @Option(name: .customLong("assets-from"), help: "File listing more local identifiers, one per line")
+    var assetsFile: String?
 
     /// Validates identifiers, ensures Photos library write access, and performs the deletion.
     mutating func run() async {
+        do {
+            identifiers += try IdentifierFile.read(assetsFile)
+        } catch {
+            print(XMLOutput.deleteError(code: "ASSETS_FILE_UNREADABLE", message: error.localizedDescription))
+            return
+        }
         guard !identifiers.isEmpty else {
             print(XMLOutput.deleteError(code: "NO_IDENTIFIERS", message: "No identifiers provided"))
             return
@@ -44,8 +53,8 @@ struct DeleteCommand: AsyncParsableCommand {
     /// - Returns: An XML string describing the result of the deletion.
     func performDelete(photoKit: any PhotoLibrary, identifiers: [String]) async -> String {
         do {
-            try await photoKit.deleteAssets(identifiers: identifiers)
-            return XMLOutput.deleteSuccess(deletedCount: identifiers.count)
+            let deleted = try await photoKit.deleteAssets(identifiers: identifiers)
+            return XMLOutput.deleteSuccess(deletedCount: deleted)
         } catch let error as PhotoKitError {
             return XMLOutput.deleteError(code: error.code, message: error.errorDescription ?? "Delete failed")
         } catch {

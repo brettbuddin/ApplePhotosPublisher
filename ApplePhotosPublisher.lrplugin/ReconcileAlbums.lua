@@ -97,6 +97,14 @@ LrTasks.startAsyncTask(function()
             return
         end
 
+        if scope == 'every album' and LrDialogs.confirm(
+            'Reconcile ' .. counted(#collections, 'collection', 'collections') .. '?',
+            'No Apple Photos collection is selected, so this covers all of them. Photos you '
+            .. 'added to their albums by hand in Photos will be taken out of those albums. They '
+            .. 'stay in your library.', 'Reconcile All') ~= 'ok' then
+            return
+        end
+
         logger:info('Reconciling ' .. #collections .. ' collections (' .. scope .. ')')
 
         local failures = {}

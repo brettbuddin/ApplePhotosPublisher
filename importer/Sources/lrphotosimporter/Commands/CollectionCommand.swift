@@ -155,10 +155,14 @@ struct AlbumCommand: AsyncParsableCommand {
         @Argument(help: "Local identifiers of the photos to remove")
         var assets: [String] = []
 
+        @Option(name: .customLong("assets-from"), help: "File listing more local identifiers, one per line")
+        var assetsFile: String?
+
         mutating func run() async {
-            let (identifier, assets) = (self.identifier, self.assets)
+            let (identifier, assets, assetsFile) = (self.identifier, self.assets, self.assetsFile)
             print(await CollectionRunner.run { photoKit in
-                try await photoKit.removeAssets(identifiers: assets, fromAlbum: identifier)
+                try await photoKit.removeAssets(
+                    identifiers: assets + IdentifierFile.read(assetsFile), fromAlbum: identifier)
                 return nil
             })
         }
@@ -179,11 +183,15 @@ struct AlbumCommand: AsyncParsableCommand {
         @Argument(help: "Local identifiers the album should contain")
         var assets: [String] = []
 
+        @Option(name: .customLong("assets-from"), help: "File listing more local identifiers, one per line")
+        var assetsFile: String?
+
         mutating func run() async {
-            let (identifier, assets) = (self.identifier, self.assets)
+            let (identifier, assets, assetsFile) = (self.identifier, self.assets, self.assetsFile)
             print(await CollectionRunner.run { photoKit in
                 try await AlbumSync.apply(
-                    photoKit: photoKit, identifier: identifier, assets: assets)
+                    photoKit: photoKit, identifier: identifier,
+                    assets: assets + IdentifierFile.read(assetsFile))
                 return nil
             })
         }

@@ -196,30 +196,70 @@ local function buildManifestXML(photos, album)
     return builder:serialize()
 end
 
---- Write manifest XML to a temp file
---- @param xml string The manifest XML content
+--- Write a file for the helper to read
+--- @param prefix string What the file is called, before a timestamp
+--- @param extension string The file extension
+--- @param content string The file's content
 --- @return string|nil path The written file path, or nil on error
 --- @return string|nil err Error message on failure
-local function writeManifestFile(xml)
+local function writeHelperFile(prefix, extension, content)
     local tempDir = LrPathUtils.getStandardFilePath('temp')
-    local manifestName = 'lrphotosimporter_manifest_' .. tostring(LrDate.currentTime()) .. '.xml'
-    local manifestPath = LrPathUtils.child(tempDir, manifestName)
+    local name = prefix .. tostring(LrDate.currentTime()) .. extension
+    local path = LrPathUtils.child(tempDir, name)
 
     local ok, err = pcall(function()
-        local file = io.open(manifestPath, 'w')
-        if file then
-            file:write(xml)
-            file:close()
-        else
-            error('Could not open file for writing')
-        end
+        -- Closing is what flushes, so a full disk can show up only there. A list cut short
+        -- would take photos out of an album.
+        local file = assert(io.open(path, 'w'))
+        assert(file:write(content))
+        assert(file:close())
     end)
 
     if not ok then
+        LrFileUtils.delete(path)
         return nil, tostring(err)
     end
 
-    return manifestPath
+    return path
+end
+
+--- Run a helper command on a list of assets, handed over in a file because a large album has
+--- more of them than macOS allows on a command line.
+--- @param arguments table Command arguments, without the assets
+--- @param identifiers table Array of Photos local identifiers
+--- @param run function Called with the full arguments; returns the result table
+--- @return table Whatever run returned, or an error result
+local function withAssetsFile(arguments, identifiers, run)
+    local path, err = writeHelperFile('lrphotosimporter_assets_', '.txt',
+        table.concat(identifiers, '\n') .. '\n')
+    if not path then
+        return {
+            status = STATUS_ERROR,
+            errorCode = 'ASSETS_WRITE_ERROR',
+            errorMessage = 'Failed to write the list of photos: ' .. err,
+        }
+    end
+    table.insert(arguments, '--assets-from')
+    table.insert(arguments, path)
+    local result = run(arguments)
+    LrFileUtils.delete(path)
+    return result
+end
+
+--- Read and remove the helper's list of what it imported.
+--- @return table Array of Photos local identifiers
+local function takeJournal(path)
+    local identifiers = {}
+    local file = io.open(path, 'r')
+    if file then
+        -- Whole lines only: a helper that died writing one leaves it without its newline.
+        for identifier in file:read('*a'):gmatch('([^\n]+)\n') do
+            table.insert(identifiers, identifier)
+        end
+        file:close()
+        LrFileUtils.delete(path)
+    end
+    return identifiers
 end
 
 --- Import multiple photos into Apple Photos in a single batch.
@@ -236,7 +276,8 @@ end
 --- @param photos table Array of {id, path, previousIdentifier, reuseIdentifier} tables. The path
 ---     is left out for a reused photo, which has no rendered file.
 --- @param album table|nil {identifier, name} album to file the batch into
---- @return table Result table with status, results keyed by id, album, or errorCode/errorMessage
+--- @return table Result table with status, results keyed by id, album, or errorCode/errorMessage.
+---     An error also has stranded, the assets the helper imported before it failed.
 function M.importPhotos(photos, album)
     if #photos == 0 and not album then
         return {
@@ -245,7 +286,8 @@ function M.importPhotos(photos, album)
         }
     end
 
-    local manifestPath, writeErr = writeManifestFile(buildManifestXML(photos, album))
+    local manifestPath, writeErr = writeHelperFile('lrphotosimporter_manifest_', '.xml',
+        buildManifestXML(photos, album))
     if not manifestPath then
         return {
             status = STATUS_ERROR,
@@ -256,11 +298,13 @@ function M.importPhotos(photos, album)
     logger:info('Written manifest to: ' .. manifestPath)
     logger:info('Manifest contains ' .. #photos .. ' photos')
 
+    local journalPath = manifestPath .. '.journal'
     local appPath = getAppPath()
     logger:info('Launching batch import via Launch Services: ' .. appPath)
     local launchStatus, output, diagnostics, termination = Shell.executeAppWithOutput(
-        appPath, { 'import', '--manifest', manifestPath })
+        appPath, { 'import', '--manifest', manifestPath, '--journal', journalPath })
     LrFileUtils.delete(manifestPath)
+    local journal = takeJournal(journalPath)
     if diagnostics and diagnostics ~= '' then
         logger:info('Batch import diagnostics:\n' .. diagnostics)
     end
@@ -270,6 +314,9 @@ function M.importPhotos(photos, album)
 
     local result = XML.parseBatchImportResult(output or '')
     checkProcessResult(result, launchStatus, output, diagnostics, termination)
+    if result.status ~= STATUS_SUCCESS then
+        result.stranded = journal
+    end
     return result
 end
 
@@ -290,23 +337,22 @@ function M.deletePhotos(identifiers)
     end
 
     local appPath = getAppPath()
-    local arguments = { 'delete' }
-    for _, id in ipairs(identifiers) do
-        table.insert(arguments, id)
-    end
     logger:info('Launching delete via Launch Services: ' .. appPath)
 
-    local launchStatus, output, diagnostics, termination = Shell.executeAppWithOutput(appPath, arguments)
-    if diagnostics and diagnostics ~= '' then
-        logger:info('Delete diagnostics:\n' .. diagnostics)
-    end
-    if output and output ~= '' then
-        logger:info('Delete output:\n' .. output)
-    end
+    return withAssetsFile({ 'delete' }, identifiers, function(arguments)
+        local launchStatus, output, diagnostics, termination =
+            Shell.executeAppWithOutput(appPath, arguments)
+        if diagnostics and diagnostics ~= '' then
+            logger:info('Delete diagnostics:\n' .. diagnostics)
+        end
+        if output and output ~= '' then
+            logger:info('Delete output:\n' .. output)
+        end
 
-    local result = XML.parseDeleteResult(output or '')
-    checkProcessResult(result, launchStatus, output, diagnostics, termination)
-    return result
+        local result = XML.parseDeleteResult(output or '')
+        checkProcessResult(result, launchStatus, output, diagnostics, termination)
+        return result
+    end)
 end
 
 --- Run a single album operation through the helper.
@@ -335,12 +381,17 @@ local function runCollectionCommand(label, arguments)
     return result
 end
 
+--- The name option as one argument. Apart, a name starting with a hyphen reads as an option.
+local function nameOption(name)
+    return '--name=' .. name
+end
+
 --- Find or create the album for a published collection.
 --- @param name string The collection's name, used as the album title
 --- @param identifier string|nil Album identifier recorded by a previous publish
 --- @return table Result table, with identifier and created on success
 function M.ensureAlbum(name, identifier)
-    local arguments = { 'album', 'ensure', '--name', name }
+    local arguments = { 'album', 'ensure', nameOption(name) }
     if identifier and identifier ~= '' then
         table.insert(arguments, '--identifier')
         table.insert(arguments, identifier)
@@ -351,7 +402,7 @@ end
 --- Rename an album.
 function M.renameAlbum(identifier, name)
     return runCollectionCommand('album rename',
-        { 'album', 'rename', '--identifier', identifier, '--name', name })
+        { 'album', 'rename', '--identifier', identifier, nameOption(name) })
 end
 
 --- Delete an album, leaving its photos in the library.
@@ -366,22 +417,16 @@ function M.removeFromAlbum(identifier, assetIdentifiers)
         return { status = STATUS_SUCCESS }
     end
 
-    local arguments = { 'album', 'remove', '--identifier', identifier }
-    for _, assetIdentifier in ipairs(assetIdentifiers) do
-        table.insert(arguments, assetIdentifier)
-    end
-    return runCollectionCommand('album remove', arguments)
+    return withAssetsFile({ 'album', 'remove', '--identifier', identifier }, assetIdentifiers,
+        function(arguments) return runCollectionCommand('album remove', arguments) end)
 end
 
 --- Set an album's photos to exactly the given set.
 --- The repair path for an album that was edited in Photos, and the backfill for one created
 --- for a collection whose photos were published before album sync existed.
 function M.syncAlbum(identifier, assetIdentifiers)
-    local arguments = { 'album', 'sync', '--identifier', identifier }
-    for _, assetIdentifier in ipairs(assetIdentifiers) do
-        table.insert(arguments, assetIdentifier)
-    end
-    return runCollectionCommand('album sync', arguments)
+    return withAssetsFile({ 'album', 'sync', '--identifier', identifier }, assetIdentifiers,
+        function(arguments) return runCollectionCommand('album sync', arguments) end)
 end
 
 --- Whether a result describes a missing Photos library permission.

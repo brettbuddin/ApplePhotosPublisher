@@ -136,6 +136,27 @@ struct ImportTests {
         #expect(!result.favoriteFailed)
     }
 
+    @Test func journalsEachImportButNotReuse() async throws {
+        let directory = FileManager.default.temporaryDirectory
+        let tmp = directory.appendingPathComponent("test-\(UUID()).jpg")
+        let log = directory.appendingPathComponent("journal-\(UUID())")
+        try Data([0xFF, 0xD8]).write(to: tmp)
+        defer {
+            try? FileManager.default.removeItem(at: tmp)
+            try? FileManager.default.removeItem(at: log)
+        }
+
+        let mock = MockPhotoLibrary()
+        mock.importPhotoReturn = "new-id/L0/001"
+        let manifest = Manifest(album: nil, photos: [
+            ManifestPhoto(id: "1", path: tmp.path),
+            ManifestPhoto(id: "2", path: "", reuseIdentifier: "kept-id")
+        ])
+        _ = await ImportCommand().executeBatchImport(
+            photoKit: mock, manifest: manifest, journal: ImportJournal(path: log.path))
+        #expect(try IdentifierFile.read(log.path) == ["new-id/L0/001"])
+    }
+
     @Test func batchReportsEachAlbumThatRefusedThePhotoOnce() async throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test-\(UUID()).jpg")
         try Data([0xFF, 0xD8]).write(to: tmp)

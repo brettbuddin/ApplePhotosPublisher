@@ -76,13 +76,19 @@ assert(invalid == nil)
 local normalExit = { state = 'exited', exitCode = 0, rawStatus = 0 }
 local response = { 0, '<success/>', 'warning', normalExit }
 local receivedOutput
-local lastArgs, lastManifest
+local lastArgs, lastManifest, lastAssets
 local stubs = {
     ['lib/Shell'] = { executeAppWithOutput = function(app, args)
         assert(app == '/plugin/bin/Apple Photos Publisher for Lightroom Classic.app')
         lastArgs = args
         -- Read the manifest while it still exists; the importer deletes it on return.
         lastManifest = nil
+        lastAssets = nil
+        if args[#args - 1] == '--assets-from' then
+            local file = assert(io.open(args[#args], 'r'))
+            lastAssets = file:read('*a')
+            file:close()
+        end
         for index, value in ipairs(args) do
             if value == '--manifest' and args[index + 1] then
                 local file = io.open(args[index + 1], 'r')
@@ -109,7 +115,8 @@ _PLUGIN = { path = '/plugin' }
 local Importer = dofile('ApplePhotosPublisher.lrplugin/lib/Importer.lua')
 assert(Importer.deletePhotos({ "photo'id" }).status == 'success')
 assert(receivedOutput == '<success/>')
-assert(lastArgs[1] == 'delete' and lastArgs[2] == "photo'id")
+assert(lastArgs[1] == 'delete' and lastAssets == "photo'id\n")
+assert(io.open(lastArgs[3], 'r') == nil, 'the list should be removed afterwards')
 response = { 256, '', 'app not found', { state = 'startupFailed' } }
 local result = Importer.deletePhotos({ "photo'id" })
 assert(result.errorCode == 'LAUNCH_FAILED')
@@ -159,17 +166,26 @@ print('PASS: manifest album block, reuse and omitted identifiers')
 
 -- Collection commands build their own argument lists.
 assert(Importer.ensureAlbum('Family', 'alb-1').identifier == 'alb-1')
-assert(table.concat(lastArgs, ' ') == 'album ensure --name Family --identifier alb-1')
+assert(table.concat(lastArgs, ' ') == 'album ensure --name=Family --identifier alb-1')
 Importer.ensureAlbum('Family')
-assert(table.concat(lastArgs, ' ') == 'album ensure --name Family')
+assert(table.concat(lastArgs, ' ') == 'album ensure --name=Family')
 Importer.renameAlbum('alb-1', 'New Name')
-assert(table.concat(lastArgs, ' ') == 'album rename --identifier alb-1 --name New Name')
+assert(table.concat(lastArgs, ' ') == 'album rename --identifier alb-1 --name=New Name')
 Importer.deleteAlbum('alb-1')
 assert(table.concat(lastArgs, ' ') == 'album delete --identifier alb-1')
 Importer.removeFromAlbum('alb-1', { 'a', 'b' })
-assert(table.concat(lastArgs, ' ') == 'album remove --identifier alb-1 a b')
+assert(table.concat(lastArgs, ' ') == 'album remove --identifier alb-1 --assets-from ' .. lastArgs[6])
+assert(lastAssets == 'a\nb\n')
 Importer.syncAlbum('alb-1', { 'a' })
-assert(table.concat(lastArgs, ' ') == 'album sync --identifier alb-1 a')
+assert(table.concat(lastArgs, ' ') == 'album sync --identifier alb-1 --assets-from ' .. lastArgs[6])
+assert(lastAssets == 'a\n')
+
+-- A list that cannot be written must not reach the helper as a shorter one.
+lastArgs = nil
+modules.LrPathUtils.getStandardFilePath = function() return '/nonexistent' end
+assert(Importer.syncAlbum('alb-1', { 'a' }).errorCode == 'ASSETS_WRITE_ERROR')
+assert(lastArgs == nil)
+modules.LrPathUtils.getStandardFilePath = function() return '/tmp' end
 
 -- Removing nothing should not launch the helper at all.
 lastArgs = nil

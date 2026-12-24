@@ -90,6 +90,9 @@ What follows from keying on the photo instead:
   anything, so its identifier goes into the catalog property `leftoverCopies`. The next publish
   that replaces an asset, or the next reconcile, deletes it along with the rest. One that a
   collection names again, as undoing a publish can cause, is left alone.
+- Failed batches. The helper lists each asset in a journal file as it is imported, because its
+  results only appear once the batch is done. If it fails partway, the journaled assets are
+  deleted like superseded ones, and the next publish imports the whole batch again.
 - Re-pointing. Every other collection publishing the photo is set to the new identifier and has
   its edited flag cleared, in one transaction for the whole batch, before the assets they were
   holding are deleted.
@@ -352,11 +355,11 @@ Rename, delete, reparent and album removal each come from a single UI action, so
 each is acceptable:
 
 ```
-album  ensure --name <name> [--identifier <id>] [--folder <id>]
-album  rename --identifier <id> --name <name>
+album  ensure --name=<name> [--identifier <id>] [--folder <id>]
+album  rename --identifier <id> --name=<name>
 album  delete --identifier <id>
-album  remove --identifier <id> <assetId>...
-album  sync   --manifest <path>
+album  remove --identifier <id> --assets-from <path>
+album  sync   --identifier <id> --assets-from <path>
 folder ensure --name <name> [--identifier <id>] [--parent <id>]
 folder rename --identifier <id> --name <name>
 folder delete --identifier <id>

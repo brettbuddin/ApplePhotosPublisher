@@ -428,6 +428,8 @@ function M.reconcile(collection)
                     publishedPhoto = entry.publishedPhoto,
                     identifier = identifier,
                     name = entry.collection:getName(),
+                    -- Nothing is published here, so an edit still waiting to be stays waiting.
+                    needsPublish = entry.publishedPhoto:getEditedFlag(),
                 })
             end
             for _, remoteId in ipairs(M.supersededAssets(index, photo, identifier)) do

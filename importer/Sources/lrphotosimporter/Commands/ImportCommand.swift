@@ -74,6 +74,9 @@ struct ImportCommand: AsyncParsableCommand {
     @Option(name: .customLong("manifest"), help: "Path to XML manifest file for batch import")
     var manifestPath: String
 
+    @Option(name: .customLong("journal"), help: "File to list each imported photo in as it completes")
+    var journalPath: String?
+
     /// Entry point that reads the manifest and runs the batch import.
     mutating func run() async {
         await runBatchImport(manifestPath: manifestPath)
@@ -158,14 +161,17 @@ struct ImportCommand: AsyncParsableCommand {
             return
         }
 
-        print(await executeBatchImport(photoKit: PhotoKitAccessor(), manifest: manifest))
+        print(await executeBatchImport(
+            photoKit: PhotoKitAccessor(), manifest: manifest,
+            journal: journalPath.flatMap(ImportJournal.init(path:))))
     }
 
     /// Execute a batch import with the given manifest and photo library.
     /// Returns the XML result string.
     func executeBatchImport(
         photoKit: any PhotoLibrary,
-        manifest: Manifest
+        manifest: Manifest,
+        journal: ImportJournal? = nil
     ) async -> String {
         if manifest.photos.isEmpty && manifest.album == nil {
             return XMLOutput.batchImportResult(results: [], albumUuid: nil)
@@ -204,7 +210,8 @@ struct ImportCommand: AsyncParsableCommand {
                 photoKit: photoKit,
                 path: photo.path,
                 previousIdentifier: photo.previousIdentifier,
-                reuseIdentifier: photo.reuseIdentifier
+                reuseIdentifier: photo.reuseIdentifier,
+                journal: journal
             )
             result.id = photo.id
             results.append(result)
@@ -273,12 +280,14 @@ struct ImportCommand: AsyncParsableCommand {
     ///   - path: File system path to the photo file.
     ///   - previousIdentifier: Optional local identifier of a previously published version.
     ///   - reuseIdentifier: Optional local identifier of an asset to reuse instead of importing.
+    ///   - journal: Where to note a new asset as soon as it exists.
     /// - Returns: A ``SingleImportResult`` describing the outcome.
     func importSinglePhoto(
         photoKit: any PhotoLibrary,
         path: String,
         previousIdentifier: String?,
-        reuseIdentifier: String? = nil
+        reuseIdentifier: String? = nil,
+        journal: ImportJournal? = nil
     ) async -> SingleImportResult {
         // Check reuse before the file: a skipped render leaves no file to find.
         if let reuseIdentifier, !reuseIdentifier.isEmpty {
@@ -323,6 +332,8 @@ struct ImportCommand: AsyncParsableCommand {
         } catch {
             return .error(path: path, code: "IMPORT_FAILED", message: error.localizedDescription)
         }
+
+        journal?.record(newIdentifier)
 
         let restored = await restore(
             photoKit: photoKit, onto: newIdentifier, albums: albumsToRestore, favorite: wasFavorite)

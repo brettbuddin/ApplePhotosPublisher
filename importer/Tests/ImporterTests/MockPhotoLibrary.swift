@@ -87,9 +87,10 @@ final class MockPhotoLibrary: PhotoLibrary, @unchecked Sendable {
         return importPhotoReturn
     }
 
-    func deleteAssets(identifiers: [String]) async throws {
+    func deleteAssets(identifiers: [String]) async throws -> Int {
         deleteAssetsCalls.append(identifiers)
         if let error = deleteAssetsError { throw error }
+        return identifiers.filter { existingAssets?.contains($0) ?? true }.count
     }
 
     func addAsset(identifier: String, toAlbum albumIdentifier: String) async throws {

@@ -209,20 +209,22 @@ final class PhotoKitAccessor: PhotoLibrary, @unchecked Sendable {
     // MARK: - Delete
 
     /// Delete assets by their local identifiers
-    func deleteAssets(identifiers: [String]) async throws {
-        if identifiers.isEmpty { return }
+    func deleteAssets(identifiers: [String]) async throws -> Int {
+        if identifiers.isEmpty { return 0 }
 
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
         // An asset that is already absent is the state the caller asked for. Orphan checks
         // and shared assets make a second delete of the same identifier ordinary.
-        guard assets.count > 0 else { // swiftlint:disable:this empty_count
-            return
+        let count = assets.count
+        guard count > 0 else { // swiftlint:disable:this empty_count
+            return 0
         }
 
         do {
             try await perform("deleting photos") {
                 PHAssetChangeRequest.deleteAssets(assets)
             }
+            return count
         } catch let error as PhotoKitError {
             throw error
         } catch {

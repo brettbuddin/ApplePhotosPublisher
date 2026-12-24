@@ -13,10 +13,14 @@ _PLUGIN = { id = 'org.buddin.lrphotossync', path = '/plugin' }
 local catalog
 local dialogs = {}
 local dialogText
+local confirmAnswer = 'ok'
 modules.LrApplication = { activeCatalog = function() return catalog end }
 modules.LrDialogs = { message = function(title, text)
     table.insert(dialogs, title)
     dialogText = text
+end, confirm = function(title)
+    table.insert(dialogs, title)
+    return confirmAnswer
 end }
 modules.LrErrors = { throwUserError = function(message) error(message, 0) end }
 modules.LrTasks = { pcall = pcall, startAsyncTask = function(fn) fn() end }
@@ -76,6 +80,7 @@ local commands = {}
 local albums = {}
 local imported = 0
 local restoreFailure = '' -- extra XML on each imported photo's result
+local crashAfter -- how many photos the helper imports before dying
 local deleteFailure -- error code deletions fail with
 
 local function childText(node, name)
@@ -85,7 +90,16 @@ local function childText(node, name)
     return nil
 end
 
-local function runImport(manifestPath)
+local function readFile(path)
+    local file = assert(io.open(path, 'r'))
+    local content = file:read('*a')
+    file:close()
+    return content
+end
+
+local function runImport(manifestPath, journalPath)
+    local journal = assert(io.open(journalPath, 'w'))
+    local crashed = false
     local file = assert(io.open(manifestPath, 'r'))
     local manifest = parseXml(file:read('*a'))
     file:close()
@@ -95,6 +109,11 @@ local function runImport(manifestPath)
             local reuse = childText(photo, 'reuseIdentifier')
             local path = childText(photo, 'path')
             local body
+            if crashAfter == 0 then
+                crashed = true
+                break
+            end
+            crashAfter = crashAfter and crashAfter - 1
             if reuse and not library[reuse] then
                 body = '<status>error</status><errorCode>REUSE_MISSING</errorCode>'
             else
@@ -103,6 +122,7 @@ local function runImport(manifestPath)
                     imported = imported + 1
                     identifier = 'imported-' .. imported
                     library[identifier] = true
+                    journal:write(identifier .. '\n')
                 end
                 body = '<status>success</status><localIdentifier>' .. identifier
                     .. '</localIdentifier><url>photos:x</url>' .. (reuse and '' or restoreFailure)
@@ -111,6 +131,9 @@ local function runImport(manifestPath)
                 .. (path or '') .. '">' .. body .. '</result>')
         end
     end
+    if crashed then journal:write('cut-sho') end
+    journal:close()
+    if crashed then return nil end
     return '<batchImportResult><status>success</status><results>' .. table.concat(results)
         .. '</results></batchImportResult>'
 end
@@ -119,15 +142,27 @@ local modulesByPath = {}
 modulesByPath['lib/Logger'] = { info = function() end, error = function() end }
 modulesByPath['lib/Shell'] = {
     executeAppWithOutput = function(_, arguments)
-        table.insert(commands, table.concat(arguments, ' '))
+        -- Record the listed assets in place of the file that holds them.
+        local assets = {}
+        local shown = table.concat(arguments, ' ')
+        if arguments[#arguments - 1] == '--assets-from' then
+            assets = {}
+            for id in readFile(arguments[#arguments]):gmatch('[^\n]+') do table.insert(assets, id) end
+            shown = table.concat(arguments, ' ', 1, #arguments - 2)
+            if #assets > 0 then shown = shown .. ' ' .. table.concat(assets, ' ') end
+        end
+        table.insert(commands, shown)
         local xml
         if arguments[1] == 'import' then
-            xml = runImport(arguments[3])
+            xml = runImport(arguments[3], arguments[5])
+            if not xml then
+                return 0, '', '', { state = 'signaled', signal = 6, rawStatus = 6 }
+            end
         elseif arguments[1] == 'delete' and deleteFailure then
             xml = '<deleteResult><status>error</status><errorCode>' .. deleteFailure
                 .. '</errorCode></deleteResult>'
         elseif arguments[1] == 'delete' then
-            for i = 2, #arguments do library[arguments[i]] = nil end
+            for _, id in ipairs(assets) do library[id] = nil end
             xml = '<deleteResult><status>success</status></deleteResult>'
         elseif arguments[2] ~= 'ensure' and albums[arguments[4]] == false then
             xml = '<collectionResult><status>error</status><errorCode>ALBUM_NOT_FOUND</errorCode>'
@@ -340,7 +375,7 @@ commands = {}
 local repaired = modulesByPath['lib/Albums'].reconcile(lost)
 assert(repaired.status == 'success' and lost.remoteId == 'made-album')
 assert(table.concat(commands, '|') == 'album sync --identifier deleted-album both'
-    .. '|album ensure --name Lost|album sync --identifier made-album both', table.concat(commands, '|'))
+    .. '|album ensure --name=Lost|album sync --identifier made-album both', table.concat(commands, '|'))
 
 -- Any other failure is still a failure, and must leave a superseded copy something can name.
 albums = { ['broken-album'] = 'broken' }
@@ -421,3 +456,69 @@ deleteFailure = nil
 dofile(ROOT .. 'ReconcileAlbums.lua')
 assert(not library.spare and catalog.leftoverCopies == nil)
 print('PASS: a copy that could not be deleted is offered again')
+
+-- A helper that dies partway has already added photos the plugin gets no results for. They are
+-- cleared away, since the next publish imports the whole batch again.
+library = { ['kept-version'] = true }
+local n1, n2, n3 = newPhoto('kept-version'), newPhoto(), newPhoto()
+local rowN1 = newPublishedPhoto(n1, 'kept-version')
+rowN1.edited = true
+local batch = newCollection('Batch', { rowN1 }, 'batch-album')
+newCatalog({ batch })
+crashAfter = 2
+local crashedRun = publish(batch, { n1, n2, n3 })
+crashAfter = nil
+assert(crashedRun[1].failure and crashedRun[2].failure and crashedRun[3].failure)
+assert(library['kept-version'] and Assets.identifier(n1) == 'kept-version')
+local left = 0
+for _ in pairs(library) do left = left + 1 end
+assert(left == 1, 'the two half-published copies should be gone')
+
+-- Refusing that deletion remembers them like any other old copy.
+crashAfter, deleteFailure = 1, 'USER_CANCELLED'
+publish(batch, { n2, n3 })
+crashAfter, deleteFailure = nil, nil
+assert(catalog.leftoverCopies == 'imported-' .. imported, catalog.leftoverCopies)
+print('PASS: a crash partway through a publish leaves no duplicates')
+
+-- Reconciling everything asks first, because it takes out photos added by hand.
+library = { solo = true }
+local solo = newPhoto('solo')
+newCatalog({ newCollection('Solo', { newPublishedPhoto(solo, 'solo') }, 'solo-album') })
+confirmAnswer = 'cancel'
+dofile(ROOT .. 'ReconcileAlbums.lua')
+assert(#commands == 0)
+confirmAnswer = 'ok'
+dofile(ROOT .. 'ReconcileAlbums.lua')
+assert(table.concat(commands, '|') == 'album sync --identifier solo-album solo')
+
+-- An edit that has not been published stays pending when reconcile re-links the photo.
+library = { now = true, before = true }
+local pending = newPhoto('now')
+local pendingRow = newPublishedPhoto(pending, 'before')
+pendingRow.edited = true
+local pendingCollection = newCollection('Pending', { pendingRow }, 'pending-album')
+newCatalog({ pendingCollection })
+assert(modulesByPath['lib/Albums'].reconcile(pendingCollection).status == 'success')
+assert(pendingRow.remoteId == 'now' and pendingRow.edited)
+print('PASS: reconcile asks before doing everything and keeps pending edits')
+
+-- A collection from before albums existed still takes its photos with it.
+library = { early = true }
+local early = newPhoto('early')
+local oldStyle = newCollection('Old', { newPublishedPhoto(early, 'early') })
+newCatalog({ oldStyle })
+provider.deletePublishedCollection({}, { publishedCollection = oldStyle, photoIds = { 'early' } })
+assert(not library.early and table.concat(commands, '|') == 'delete early', table.concat(commands, '|'))
+
+-- Refusing the photos after the album has gone has to say that it has.
+library = { late = true }
+local late = newPhoto('late')
+local newStyle = newCollection('New', { newPublishedPhoto(late, 'late') }, 'new-album')
+newCatalog({ newStyle })
+deleteFailure = 'USER_CANCELLED'
+local fine, failure = pcall(provider.deletePublishedCollection, {},
+    { publishedCollection = newStyle, remoteId = 'new-album', photoIds = { 'late' } })
+deleteFailure = nil
+assert(not fine and failure:find('The album was deleted, but its photos are still in Photos', 1, true))
+print('PASS: deleting a collection handles a missing album and a refused deletion')

@@ -90,8 +90,7 @@ enum PhotoKitError: Error, LocalizedError, Sendable {
         case .operationNotPermitted(let id, let operation):
             return "Photos does not allow \(operation) on \(id)"
         case .userCancelled(let operation):
-            return "You cancelled the Photos confirmation dialog, so \(operation) did not happen. "
-                + "Nothing in your Photos library was changed."
+            return "You cancelled the Photos confirmation dialog, so \(operation) did not happen."
         case .createCollectionFailed(let name, let reason):
             return "Failed to create \(name): \(reason)"
         case .renameCollectionFailed(let id, let name, let reason):
