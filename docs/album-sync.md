@@ -84,9 +84,10 @@ What follows from keying on the photo instead:
 - Supersession. A publish deletes every asset the plugin held for the photo apart from the one
   it now has, taken from both the photo and its collections. A collection that had drifted onto
   its own copy loses it here.
-- Re-pointing. Every other collection publishing the photo is set to the new identifier and has
-  its edited flag cleared, in one transaction for the whole batch, before the assets they were
-  holding are deleted.
+- Re-pointing. Every other collection publishing the photo is set to the new identifier, in one
+  transaction for the whole batch, before the assets they were holding are deleted. Its edited
+  flag is cleared when its album got the new asset, which the helper reports as a restored
+  membership, and left set when it did not, so the collection keeps asking to publish.
 - Removal. Whether an asset may be deleted is a question about its photo: delete only once no
   collection in the plugin still publishes it. Lightroom names assets rather than photos in
   that callback, so each identifier is resolved back to its photo first.
@@ -101,8 +102,12 @@ its master's asset with it.
 
 Reuse skips the render on the strength of an identifier. If that asset was deleted in Photos in
 the meantime, there is no file to fall back to, so the helper reports `REUSE_MISSING`, the photo
-fails, and the plugin forgets the identifier. The next publish renders and imports it. This is
-reachable by deleting a photo in Photos and then adding it to another collection in Lightroom.
+fails, and the plugin forgets the identifier and marks the photo for republish in every
+collection publishing it. Forgetting alone is not enough: the other collections still name the
+dead asset and would offer it for reuse again. The next publish renders and imports it. The new
+asset had no album memberships to inherit, so each other collection with an album stays marked
+until it is published too, which is what files the asset there. This is reachable by deleting a
+photo in Photos and then adding it to another collection in Lightroom.
 
 ## Lightroom side
 
@@ -309,11 +314,12 @@ about what it changed.
   </album>
   <photos>
     <photo>
+      <id>48213</id>
       <path>/var/folders/…/x.jpg</path>
       <previousIdentifier>A3E9…/L0/001</previousIdentifier>
     </photo>
     <photo>
-      <path>/var/folders/…/y.jpg</path>
+      <id>48217</id>
       <reuseIdentifier>B7D1…/L0/001</reuseIdentifier>
     </photo>
   </photos>
@@ -322,7 +328,12 @@ about what it changed.
 
 `<folders>` is ordered outermost first and is absent for a top-level collection. Any
 identifier may be absent or stale. `<reuseIdentifier>` means the asset already exists and only
-needs album membership.
+needs album membership, so that photo was not rendered and has no `<path>`.
+
+`<id>` is the photo's `localIdentifier` in the Lightroom catalog. The helper does not interpret
+it: each `<result>` carries it back as its `id` attribute, and that is how the plugin knows
+whose result is whose. A path cannot do that job, because nothing makes two photos' paths
+differ.
 
 ### Result schema
 

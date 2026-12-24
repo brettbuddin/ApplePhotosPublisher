@@ -5,6 +5,9 @@ import Foundation
 /// Use the ``success(path:localIdentifier:albumsRestored:favoriteRestored:)`` and
 /// ``error(path:code:message:)`` factory methods to create instances.
 struct SingleImportResult {
+    /// The id the manifest gave this photo, which is how the plugin knows whose result it is.
+    var id: String?
+
     /// The file path of the photo that was imported (or attempted).
     let path: String
 
@@ -114,7 +117,11 @@ enum XMLOutput {
     /// Builds the `<result>` element for one photo in a batch.
     private static func element(for result: SingleImportResult, albumUuid: String?) -> XMLElement {
         let resultElement = XMLElement(name: "result")
-        resultElement.setAttributesWith(["path": result.path])
+        var attributes = ["path": result.path]
+        if let id = result.id {
+            attributes["id"] = id
+        }
+        resultElement.setAttributesWith(attributes)
         resultElement.addChild(XMLElement(name: "status", stringValue: result.status))
 
         guard result.status == "success" else {

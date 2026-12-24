@@ -292,7 +292,7 @@ end
 --- would then fail, and republishing it would restore no album memberships.
 ---
 --- @param catalog LrCatalog The active catalog
---- @param repoints table Array of {publishedPhoto, identifier, url, name}
+--- @param repoints table Array of {publishedPhoto, identifier, url, name, needsPublish}
 --- @return number How many collections were updated
 function M.syncIdentifiers(catalog, repoints)
     if #repoints == 0 then
@@ -315,12 +315,34 @@ function M.syncIdentifiers(catalog, repoints)
             -- These collections now reference the asset that was just published, and their
             -- albums already hold it because membership was restored onto it. They are
             -- current, so clear the flag the replacement set on the photo rather than
-            -- leaving them asking to republish work that is already done.
-            repoint.publishedPhoto:setEditedFlag(false)
+            -- leaving them asking to republish work that is already done. The exception is a
+            -- collection whose album did not get the asset: publishing is what files it there.
+            repoint.publishedPhoto:setEditedFlag(repoint.needsPublish == true)
         end
     end)
 
     return #repoints
+end
+
+--- Mark published photos as needing to be republished.
+---
+--- For a photo whose asset has been deleted in Photos. Every collection publishing it still
+--- names that asset, and an unmarked one vouches for it, so the next publish would skip the
+--- render and fail in the same way for as long as the user kept trying.
+---
+--- @param catalog LrCatalog The active catalog
+--- @param publishedPhotos table Array of LrPublishedPhoto
+--- @return number How many were marked
+function M.markForRepublish(catalog, publishedPhotos)
+    if #publishedPhotos == 0 then
+        return 0
+    end
+    catalog:withWriteAccessDo('Mark photos to republish', function()
+        for _, publishedPhoto in ipairs(publishedPhotos) do
+            publishedPhoto:setEditedFlag(true)
+        end
+    end)
+    return #publishedPhotos
 end
 
 --- Name the collections a batch of re-points touched, with a count each.

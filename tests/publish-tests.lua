@@ -1,0 +1,391 @@
+-- Run from the repository root. No Lightroom or Photos access is required.
+--
+-- Runs whole publishes and the reconcile menu action through the plugin's own code, with
+-- stand-ins for Lightroom, the launched helper and the Photos library. The helper stand-in
+-- reads the manifest the plugin wrote and answers in the helper's XML, so the format the two
+-- share is covered from this side too.
+
+local ROOT = 'ApplePhotosPublisher.lrplugin/'
+local modules = {}
+function import(name) return assert(modules[name], name) end
+_PLUGIN = { id = 'org.buddin.lrphotossync', path = '/plugin' }
+
+local catalog
+local dialogs = {}
+modules.LrApplication = { activeCatalog = function() return catalog end }
+modules.LrDialogs = { message = function(title) table.insert(dialogs, title) end }
+modules.LrErrors = { throwUserError = function(message) error(message, 0) end }
+modules.LrTasks = { pcall = pcall, startAsyncTask = function(fn) fn() end }
+modules.LrFunctionContext = { callWithContext = function(_, fn) fn() end }
+modules.LrFileUtils = { delete = os.remove }
+modules.LrDate = { currentTime = function() return 'publish-tests' end }
+modules.LrPathUtils = {
+    child = function(parent, child) return parent .. '/' .. child end,
+    getStandardFilePath = function() return '/tmp' end,
+}
+
+-- Enough of LrXml for the flat documents exchanged here. Element text and attribute values
+-- in these tests never need escaping.
+local function parseXml(text)
+    local root
+    local stack = {}
+    for close, name, attributes, body in text:gmatch('<(/?)([%w]+)([^>]*)>([^<]*)') do
+        if close == '/' then
+            table.remove(stack)
+        else
+            local node = { children = {}, attrs = {} }
+            for key, value in attributes:gmatch('(%w+)="([^"]*)"') do
+                node.attrs[key] = { value = value }
+            end
+            function node:name() return name end
+            function node:type() return 'element' end
+            function node:text() return body end
+            function node:attributes() return self.attrs end
+            function node:childCount() return #self.children end
+            function node:childAtIndex(i) return self.children[i] end
+            if #stack > 0 then table.insert(stack[#stack].children, node) else root = node end
+            table.insert(stack, node)
+        end
+    end
+    return root
+end
+modules.LrXml = {
+    parseXml = parseXml,
+    createXmlBuilder = function()
+        local parts, stack, builder = {}, {}, {}
+        function builder:beginBlock(name)
+            table.insert(stack, name)
+            table.insert(parts, '<' .. name .. '>')
+        end
+        function builder:endBlock() table.insert(parts, '</' .. table.remove(stack) .. '>') end
+        function builder:tag(name, value)
+            table.insert(parts, '<' .. name .. '>' .. value .. '</' .. name .. '>')
+        end
+        function builder:serialize() return table.concat(parts) end
+        return builder
+    end,
+}
+
+-- The Photos library, and the helper that works on it.
+local library = {}
+local memberships = {} -- asset identifier -> the album identifiers holding it
+local sentIds = {} -- the id of each photo in the last manifest
+local commands = {}
+local imported = 0
+
+local function childText(node, name)
+    for _, child in ipairs(node.children) do
+        if child:name() == name then return child:text() end
+    end
+    return nil
+end
+
+local function runImport(manifestPath)
+    local file = assert(io.open(manifestPath, 'r'))
+    local manifest = parseXml(file:read('*a'))
+    file:close()
+    local album
+    for _, block in ipairs(manifest.children) do
+        if block:name() == 'album' then album = childText(block, 'identifier') end
+    end
+    local results = {}
+    sentIds = {}
+    for _, block in ipairs(manifest.children) do
+        for _, photo in ipairs(block:name() == 'photos' and block.children or {}) do
+            local reuse = childText(photo, 'reuseIdentifier')
+            local path = childText(photo, 'path')
+            local body
+            table.insert(sentIds, childText(photo, 'id'))
+            if reuse and not library[reuse] then
+                body = '<status>error</status><errorCode>REUSE_MISSING</errorCode>'
+            else
+                local identifier = reuse
+                local restored = ''
+                if not reuse then
+                    imported = imported + 1
+                    identifier = 'imported-' .. imported
+                    library[identifier] = true
+                    memberships[identifier] = {}
+                    -- An import joins the albums of the asset it replaces, and reports them. A
+                    -- deleted one is in none.
+                    local previous = childText(photo, 'previousIdentifier')
+                    for name in pairs(library[previous] and memberships[previous] or {}) do
+                        memberships[identifier][name] = true
+                        restored = restored .. '<album><identifier>' .. name .. '</identifier></album>'
+                    end
+                end
+                if album then
+                    memberships[identifier] = memberships[identifier] or {}
+                    memberships[identifier][album] = true
+                end
+                body = '<status>success</status><localIdentifier>' .. identifier
+                    .. '</localIdentifier><url>photos:x</url>'
+                    .. (reuse and '<reused>true</reused>' or '')
+                    .. (restored ~= '' and '<albumsRestored>' .. restored .. '</albumsRestored>' or '')
+            end
+            table.insert(results, '<result id="' .. childText(photo, 'id') .. '" path="'
+                .. (path or '') .. '">' .. body .. '</result>')
+        end
+    end
+    return '<batchImportResult><status>success</status><results>' .. table.concat(results)
+        .. '</results></batchImportResult>'
+end
+
+local modulesByPath = {}
+modulesByPath['lib/Logger'] = { info = function() end, error = function() end }
+modulesByPath['lib/Shell'] = {
+    executeAppWithOutput = function(_, arguments)
+        table.insert(commands, table.concat(arguments, ' '))
+        local xml
+        if arguments[1] == 'import' then
+            xml = runImport(arguments[3])
+        elseif arguments[1] == 'delete' then
+            for i = 2, #arguments do library[arguments[i]] = nil end
+            xml = '<deleteResult><status>success</status></deleteResult>'
+        else
+            xml = '<collectionResult><status>success</status><identifier>made-album</identifier>'
+                .. '</collectionResult>'
+        end
+        return 0, xml, '', { state = 'exited', exitCode = 0, rawStatus = 0 }
+    end,
+}
+package.loaded.PluginModuleLoader = function(name)
+    if not modulesByPath[name] then modulesByPath[name] = dofile(ROOT .. name .. '.lua') end
+    return modulesByPath[name]
+end
+
+local provider = dofile(ROOT .. 'PhotosServiceProvider.lua')
+local Assets = modulesByPath['lib/Assets']
+
+-- Stand-ins for the SDK objects.
+
+local nextId = 0
+local function newId()
+    nextId = nextId + 1
+    return nextId
+end
+
+local function newPhoto(identifier)
+    local photo = { localIdentifier = newId(), properties = { photosLocalIdentifier = identifier } }
+    function photo:getPropertyForPlugin(_, key) return self.properties[key] end
+    function photo:setPropertyForPlugin(_, key, value) self.properties[key] = value end
+    return photo
+end
+
+local function newPublishedPhoto(photo, remoteId)
+    local published = { remoteId = remoteId, edited = false }
+    function published:getPhoto() return photo end
+    function published:getRemoteId() return self.remoteId end
+    function published:setRemoteId(value) self.remoteId = value end
+    function published:setRemoteUrl() end
+    function published:getEditedFlag() return self.edited end
+    function published:setEditedFlag(value) self.edited = value end
+    return published
+end
+
+local function newCollection(name, publishedPhotos, remoteId)
+    local collection = { localIdentifier = newId(), remoteId = remoteId }
+    function collection:type() return 'LrPublishedCollection' end
+    function collection:getName() return name end
+    function collection:getPublishedPhotos() return publishedPhotos end
+    function collection:getRemoteId() return self.remoteId end
+    function collection:setRemoteId(value) self.remoteId = value end
+    function collection:getCollectionInfoSummary() return { isDefaultCollection = false } end
+    return collection
+end
+
+local function newCatalog(collections, activeSources)
+    catalog = {}
+    function catalog:getPublishServices(id)
+        assert(id == _PLUGIN.id)
+        return { { getChildCollections = function() return collections end } }
+    end
+    function catalog:getActiveSources() return activeSources or {} end
+    function catalog:withWriteAccessDo(_, fn) fn() end
+    function catalog:withPrivateWriteAccessDo(fn) fn() end
+    for _, collection in ipairs(collections) do collection.catalog = catalog end
+    commands = {}
+end
+
+--- Publish photos to a collection, every one of them rendering to the same path.
+local function publish(collection, photos)
+    local renditions = {}
+    for _, photo in ipairs(photos) do
+        local rendition = { photo = photo, destinationPath = '/tmp/IMG_0001.jpg' }
+        function rendition:skipRender() self.skipped = true end
+        function rendition:waitForRender()
+            assert(not self.skipped)
+            return true, self.destinationPath
+        end
+        function rendition:recordPublishedPhotoId(value) self.recorded = value end
+        function rendition:recordPublishedPhotoUrl() end
+        function rendition:uploadFailed(message) self.failure = message end
+        table.insert(renditions, rendition)
+    end
+    local session = {
+        countRenditions = function() return #renditions end,
+        renditions = function() return ipairs(renditions) end,
+    }
+    provider.processRenderedPhotos(nil, {
+        exportSession = session,
+        publishedCollection = collection,
+        publishedCollectionInfo = { name = collection:getName() },
+        renditions = function() return ipairs(renditions) end,
+        configureProgress = function()
+            return {
+                isCanceled = function() return false end,
+                setCaption = function() end,
+                setPortionComplete = function() end,
+                done = function() end,
+            }
+        end,
+    })
+    return renditions
+end
+
+-- Two photos sharing a path have to keep their own assets. Matching results on the path gave
+-- both of them the second one's, and deleted the first one's as a leftover.
+library = { ['asset-a'] = true, ['asset-b'] = true }
+local a, b = newPhoto('asset-a'), newPhoto('asset-b')
+local source = newCollection('Source',
+    { newPublishedPhoto(a, 'asset-a'), newPublishedPhoto(b, 'asset-b') }, 'source-album')
+local target = newCollection('Target', {}, 'target-album')
+newCatalog({ source, target })
+local reused = publish(target, { a, b })
+assert(reused[1].skipped and reused[2].skipped)
+-- Each photo goes by Lightroom's own identifier for it, which is what its result is matched on.
+assert(sentIds[1] == tostring(a.localIdentifier) and sentIds[2] == tostring(b.localIdentifier))
+assert(reused[1].recorded == 'asset-a', 'the first photo took ' .. tostring(reused[1].recorded))
+assert(reused[2].recorded == 'asset-b')
+assert(Assets.identifier(a) == 'asset-a' and Assets.identifier(b) == 'asset-b')
+assert(library['asset-a'] and library['asset-b'], 'nothing was replaced, so nothing goes')
+assert(#commands == 1, 'there should be nothing to delete')
+
+-- The same for photos that are rendered.
+local c, d = newPhoto(), newPhoto()
+newCatalog({ target })
+local rendered = publish(target, { c, d })
+assert(rendered[1].recorded and rendered[2].recorded)
+assert(rendered[1].recorded ~= rendered[2].recorded)
+assert(Assets.identifier(c) == rendered[1].recorded and Assets.identifier(d) == rendered[2].recorded)
+print('PASS: photos sharing a path keep their own assets')
+
+-- A photo deleted in Photos fails the publish that hoped to reuse it, and the next one has to
+-- import it. The first collection still names the dead asset, and used to offer it every time.
+library = {}
+local gone = newPhoto('deleted')
+local inFirst = newPublishedPhoto(gone, 'deleted')
+local first = newCollection('First', { inFirst }, 'first-album')
+local second = newCollection('Second', {}, 'second-album')
+newCatalog({ first, second })
+local attempt = publish(second, { gone })[1]
+assert(attempt.skipped and attempt.failure)
+assert(Assets.identifier(gone) == nil)
+assert(inFirst.edited, 'the first collection has lost its copy too, so it needs republishing')
+attempt = publish(second, { gone })[1]
+assert(not attempt.skipped and not attempt.failure, 'the second publish should import the photo')
+assert(library[attempt.recorded])
+assert(inFirst.remoteId == attempt.recorded)
+-- The dead asset had no memberships to pass on, so the first album is still missing the photo
+-- and has to keep asking to publish it.
+assert(inFirst.edited, 'the first album does not hold the new asset yet')
+attempt = publish(first, { gone })[1]
+assert(not attempt.failure and library[attempt.recorded])
+
+-- An ordinary republish passes memberships on, so there the flag is cleared.
+local usual = newPhoto('usual')
+library['usual'] = true
+memberships['usual'] = { ['third-album'] = true, ['fourth-album'] = true }
+local usualFirst, usualSecond = newPublishedPhoto(usual, 'usual'), newPublishedPhoto(usual, 'usual')
+usualFirst.edited, usualSecond.edited = true, true
+local third = newCollection('Third', { usualFirst }, 'third-album')
+newCatalog({ third, newCollection('Fourth', { usualSecond }, 'fourth-album') })
+attempt = publish(third, { usual })[1]
+assert(usualSecond.remoteId == attempt.recorded and not usualSecond.edited)
+print('PASS: a photo deleted in Photos imports again on the next publish')
+
+-- With two albums left behind, publishing one of them does not answer for the other. The
+-- replacement inherits the albums of the copy before it, and that copy was never in the second.
+do
+    library, memberships = {}, {}
+    local lost = newPhoto('deleted')
+    local inKept, inOther = newPublishedPhoto(lost, 'deleted'), newPublishedPhoto(lost, 'deleted')
+    local inAdded = {}
+    local kept = newCollection('Kept', { inKept }, 'kept-album')
+    local otherAlbum = newCollection('Other', { inOther }, 'other-album')
+    local added = newCollection('Added', inAdded, 'added-album')
+    newCatalog({ kept, otherAlbum, added })
+
+    publish(added, { lost })
+    local copy = publish(added, { lost })[1]
+    assert(inKept.edited and inOther.edited, 'neither album holds the new asset yet')
+    -- What Lightroom records for the collection that published.
+    table.insert(inAdded, newPublishedPhoto(lost, copy.recorded))
+
+    copy = publish(kept, { lost })[1]
+    inKept.remoteId, inKept.edited = copy.recorded, false
+    assert(memberships[copy.recorded]['added-album'] and memberships[copy.recorded]['kept-album'])
+    assert(not inAdded[1].edited, 'the replacement inherited that album, so it is current')
+    assert(not memberships[copy.recorded]['other-album'])
+    assert(inOther.edited, 'the other album still has no copy, so it keeps asking to publish')
+
+    copy = publish(otherAlbum, { lost })[1]
+    assert(memberships[copy.recorded]['other-album'] and memberships[copy.recorded]['kept-album']
+        and memberships[copy.recorded]['added-album'])
+    assert(not inKept.edited and not inAdded[1].edited)
+end
+
+-- The default collection has no album to be missing from, so it is not left asking for a
+-- publish that would only replace the asset again.
+do
+    library, memberships = {}, {}
+    local lost = newPhoto('deleted')
+    local inDefault = newPublishedPhoto(lost, 'deleted')
+    local default = newCollection('Apple Photos', { inDefault })
+    function default:getCollectionInfoSummary() return { isDefaultCollection = true } end
+    local added = newCollection('Added', {}, 'added-album')
+    newCatalog({ default, added })
+
+    publish(added, { lost })
+    assert(inDefault.edited, 'marked so that the next publish stops reusing the dead asset')
+    local copy = publish(added, { lost })[1]
+    assert(inDefault.remoteId == copy.recorded and not inDefault.edited)
+end
+
+-- A reused asset is not replaced, so the helper reports nothing about the albums it is in. A
+-- collection that only named an older identifier is re-pointed and otherwise left as it was.
+do
+    library = { ['kept'] = true }
+    memberships = { ['kept'] = { ['one-album'] = true, ['two-album'] = true } }
+    local photo = newPhoto('kept')
+    local inTwo = newPublishedPhoto(photo, 'older')
+    local one = newCollection('One', { newPublishedPhoto(photo, 'kept') }, 'one-album')
+    local two = newCollection('Two', { inTwo }, 'two-album')
+    local three = newCollection('Three', {}, 'three-album')
+    newCatalog({ one, two, three })
+    local copy = publish(three, { photo })[1]
+    assert(copy.skipped and copy.recorded == 'kept')
+    assert(inTwo.remoteId == 'kept' and not inTwo.edited, 'its album already holds the asset')
+end
+print('PASS: only the albums that got the new asset stop asking to publish')
+
+-- Reconcile only touches this plugin's collections, whatever is selected in the panel.
+local flickrPhoto = newPhoto()
+local flickr = newCollection('Flickr', { newPublishedPhoto(flickrPhoto, '53219998') })
+local mine = newCollection('Mine', {}, 'mine-album')
+local other = newCollection('Other', {}, 'other-album')
+newCatalog({ mine, other }, { 'a string source', flickr, mine })
+flickr.catalog = catalog
+dofile(ROOT .. 'ReconcileAlbums.lua')
+assert(flickr.remoteId == nil, 'another plugin\'s collection must not be given an album')
+assert(Assets.identifier(flickrPhoto) == nil, 'nor its identifiers taken for ones from Photos')
+assert(table.concat(commands, '|') == 'album sync --identifier mine-album', table.concat(commands, '|'))
+assert(dialogs[#dialogs] == 'Albums reconciled')
+
+-- With none of ours selected it does what it does with nothing selected.
+newCatalog({ mine, other }, { flickr })
+flickr.catalog = catalog
+dofile(ROOT .. 'ReconcileAlbums.lua')
+assert(flickr.remoteId == nil and Assets.identifier(flickrPhoto) == nil)
+assert(#commands == 2, table.concat(commands, '|'))
+print('PASS: reconcile leaves other plugins\' collections alone')
