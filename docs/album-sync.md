@@ -517,6 +517,9 @@ Manual scenarios against a real library:
 - Delete the asset in Photos, add the photo to another collection, and confirm the publish
   fails with a message rather than an empty import, then succeeds on a second publish.
 - Delete the album in Photos and republish to confirm the recreate path.
+- Delete the album in Photos and run reconcile, and confirm it comes back with every photo.
+- Delete the album in Photos, then rename its collection and remove a photo that another
+  collection publishes, and confirm neither is refused.
 - Edit an album in Photos and run reconcile.
 - Run reconcile with the built-in `Apple Photos` collection selected and confirm it says there
   is nothing to reconcile rather than counting it as an album it updated.

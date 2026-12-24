@@ -44,6 +44,9 @@ local USER_CANCELLED = 'USER_CANCELLED'
 --- Photos, leaving a skipped render with nothing to import.
 local REUSE_MISSING = 'REUSE_MISSING'
 
+--- Error code the helper returns when an album has been deleted in Photos.
+local ALBUM_NOT_FOUND = 'ALBUM_NOT_FOUND'
+
 --- Names for the signals a crashed importer is likely to die from.
 local SIGNAL_NAMES = {
     [1] = 'SIGHUP',
@@ -394,6 +397,13 @@ end
 --- @return boolean
 function M.isUserCancelled(result)
     return result.status == STATUS_ERROR and result.errorCode == USER_CANCELLED
+end
+
+--- Whether a result says the album has been deleted in Photos.
+--- @param result table A result table from an album command
+--- @return boolean
+function M.isAlbumMissing(result)
+    return result.status == STATUS_ERROR and result.errorCode == ALBUM_NOT_FOUND
 end
 
 --- Whether a photo was kept back for an asset that has since been deleted in Photos.

@@ -52,6 +52,12 @@ enum AlbumSync {
     static func apply(
         photoKit: any PhotoLibrary, identifier: String, assets: [String]
     ) async throws {
+        // An absent album reads as an empty one, which would pass for success when there is
+        // nothing to add to it.
+        guard await photoKit.albumExists(identifier: identifier) else {
+            throw PhotoKitError.albumNotFound(identifier: identifier)
+        }
+
         let wanted = Set(assets.map(\.uuidPrefix))
         let present = await photoKit.assetIdentifiers(inAlbum: identifier)
         let presentPrefixes = Set(present.map(\.uuidPrefix))
