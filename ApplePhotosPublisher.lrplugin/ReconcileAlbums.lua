@@ -98,22 +98,13 @@ LrTasks.startAsyncTask(function()
 
         logger:info('Reconciling ' .. #collections .. ' collections (' .. scope .. ')')
 
-        -- Before anything is changed. A missing album is made again, and with Photos on a
-        -- different library that is every album, each new one taking the real one's place
-        -- in the catalog. Any other failure here would only repeat for every collection.
-        local recognized = Albums.recognizeLibrary(catalog)
-        if recognized.status ~= Importer.STATUS_SUCCESS then
-            local message = recognized.errorMessage or recognized.errorCode or 'Unknown error'
-            logger:error('Not reconciling: ' .. message)
-            LrDialogs.message('Nothing was reconciled', message, 'warning')
-            return
-        end
-
         local failures = {}
         local reconciled, skipped, repointed, deleted = 0, 0, 0, 0
         local recreated = 0
+        -- Shared by every collection, so Photos is asked which library it is on only once.
+        local run = {}
         for _, collection in ipairs(collections) do
-            local result = Albums.reconcile(collection)
+            local result = Albums.reconcile(collection, run)
             -- Counted even when the rest failed, since the new album is in Photos either way.
             recreated = recreated + (result.recreated and 1 or 0)
             if result.status == Importer.STATUS_SUCCESS then
@@ -130,9 +121,11 @@ LrTasks.startAsyncTask(function()
                 local message = result.errorMessage or result.errorCode or 'Unknown error'
                 table.insert(failures, collection:getName() .. ': ' .. message)
                 logger:error('Reconcile failed for ' .. collection:getName() .. ': ' .. message)
-                if Importer.isAuthorizationError(result) then
-                    -- Access is missing for all of them, so stop rather than repeat the
-                    -- same failure once per collection.
+                if Importer.isAuthorizationError(result)
+                    or Importer.isLibraryUnrecognized(result) then
+                    -- Access is missing for all of them, or Photos is on another library
+                    -- for all of them, so stop rather than repeat the same failure once per
+                    -- collection.
                     break
                 end
             end

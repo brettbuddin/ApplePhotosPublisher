@@ -49,7 +49,7 @@ struct PhotoKitErrorTests {
         let error = PhotoKitError.libraryNotRecognized
         #expect(error.code == "LIBRARY_NOT_RECOGNIZED")
         let message = try #require(error.errorDescription)
-        #expect(message.contains("nothing was changed"))
+        #expect(message.contains("was not made again"))
         #expect(message.contains("different library"))
         #expect(message.contains("deleted in Photos"))
     }

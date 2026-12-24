@@ -362,7 +362,7 @@ folder ensure --name <name> [--identifier <id>] [--parent <id>]
 folder rename --identifier <id> --name <name>
 folder delete --identifier <id>
 folder move   --identifier <id> [--folder <id>]
-recognize     [--album <id>]... [<assetId>...]
+recognize     <assetId>...
 ```
 
 `folder move` takes an album as readily as a folder, since reparenting is the same operation
@@ -370,7 +370,7 @@ either way.
 
 `album sync` is the reconcile path: it sets membership to exactly the assets listed.
 
-`recognize` changes nothing. It reports whether Photos holds any of the albums or photos named,
+`recognize` changes nothing. It reports whether Photos holds at least half of the photos named,
 which is how reconcile tells the library it publishes to from another one.
 
 Removal needs at most two launches: `album remove` for the memberships, then the existing
@@ -394,25 +394,32 @@ called "Family 2026". The tradeoff is that an album deleted in Photos comes back
 than reconnecting, and refills over subsequent publishes or in one step via reconcile.
 
 Reconcile makes a deleted album again, and says in its summary how many it made. On a
-different library every album is missing, so it first checks that this is the library the
-catalog has been publishing to. Making the albums again there would replace each collection's
-record of its real one, which would then be unmanaged and gain a second album beside it once
-the library was switched back.
+different library every album is missing, so before it makes one again it checks that this is
+the library the catalog has been publishing to. Making the albums again there would replace
+each collection's record of its real one, which would then be unmanaged and gain a second
+album beside it once the library was switched back.
 
-The check is made once per run, before anything is changed, and it is about the library, not
-about any one collection. The plugin sends `recognize` a sample of what the whole catalog has
-recorded: the albums of up to 25 collections and up to three photos from each collection, 25
-at most. Identifiers only mean something in the library that issued them, so one survivor is
-proof enough. When there is none the helper answers `LIBRARY_NOT_RECOGNIZED` and reconcile
-stops, empty collections included.
+Which library this is, is a question about the library, so the answer comes from the whole
+catalog and is asked for once per run, the first time an album would be made again. The plugin
+sends `recognize` up to 100 photos: an even share from every collection, spread through each
+one and not taken from its start. Identifiers only mean something in the library that issued
+them, so the helper passes the library when it holds at least half of them and otherwise
+answers `LIBRARY_NOT_RECOGNIZED`.
 
-Asking per collection instead does not work: a collection whose album and photos really were
-deleted looks exactly like a different library, and an empty one gives nothing to look for.
-The check still refuses when everything the catalog has published is gone from the right
-library, so its message covers both causes. A catalog that has published nothing has nothing
-to offer, and that passes.
+Half, not any, because a single publish made while Photos was on the wrong library leaves a
+photo there. Albums are not counted at all: they are what gets deleted in the right library
+and made again in the wrong one. A catalog with no published photos gives nothing to judge by,
+and that passes.
 
-Publishing does not make this check. It still makes a missing album again, as described above.
+When the catalog at large fails, the collection's own photos get the same test. If Photos has
+half of what goes in the album, the album belongs there whatever became of the rest, so a
+catalog Photos has mostly been emptied of does not keep a healthy collection from getting its
+album back. Otherwise reconcile fails for that collection and the run stops, since the answer
+would be the same for every collection after it. The message covers both causes: a different
+library, or photos deleted in Photos.
+
+A run with no album to make again never asks. Publishing does not make this check either. It
+still makes a missing album again, as described above.
 
 Reconcile is the repair for identifiers as well as membership. It sets the album to the assets
 its photos have, points every collection that drifted at the asset its photo holds, adopts a

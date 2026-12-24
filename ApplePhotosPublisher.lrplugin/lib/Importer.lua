@@ -47,6 +47,10 @@ local REUSE_MISSING = 'REUSE_MISSING'
 --- Error code the helper returns when an album has been deleted in Photos.
 local ALBUM_NOT_FOUND = 'ALBUM_NOT_FOUND'
 
+--- Error code the helper returns when Photos holds too few of the photos it was asked about
+--- to be the library they were published to.
+local LIBRARY_NOT_RECOGNIZED = 'LIBRARY_NOT_RECOGNIZED'
+
 --- Names for the signals a crashed importer is likely to die from.
 local SIGNAL_NAMES = {
     [1] = 'SIGHUP',
@@ -384,26 +388,21 @@ function M.syncAlbum(identifier, assetIdentifiers)
     return runCollectionCommand('album sync', arguments)
 end
 
---- Check that Photos holds at least one of these albums or photos.
+--- Check that Photos holds at least half of these photos.
 ---
 --- Identifiers only mean something in the library that issued them, so the helper finding
---- none of them is how Photos being on a different library shows up. That fails with
+--- few of them is how Photos being on a different library shows up. That fails with
 --- LIBRARY_NOT_RECOGNIZED. With nothing to look for there is nothing to conclude, which
 --- passes without a launch.
 ---
---- @param albumIdentifiers table Album identifiers recorded on collections
 --- @param assetIdentifiers table Asset identifiers recorded on photos
 --- @return table Result table with status, or errorCode/errorMessage
-function M.recognizeLibrary(albumIdentifiers, assetIdentifiers)
-    if #albumIdentifiers == 0 and #assetIdentifiers == 0 then
+function M.recognizeLibrary(assetIdentifiers)
+    if #assetIdentifiers == 0 then
         return { status = STATUS_SUCCESS }
     end
 
     local arguments = { 'recognize' }
-    for _, albumIdentifier in ipairs(albumIdentifiers) do
-        table.insert(arguments, '--album')
-        table.insert(arguments, albumIdentifier)
-    end
     for _, assetIdentifier in ipairs(assetIdentifiers) do
         table.insert(arguments, assetIdentifier)
     end
@@ -430,6 +429,13 @@ end
 --- @return boolean
 function M.isAlbumMissing(result)
     return result.status == STATUS_ERROR and result.errorCode == ALBUM_NOT_FOUND
+end
+
+--- Whether a result says Photos does not look like the library that was published to.
+--- @param result table A result table from `recognizeLibrary`
+--- @return boolean
+function M.isLibraryUnrecognized(result)
+    return result.status == STATUS_ERROR and result.errorCode == LIBRARY_NOT_RECOGNIZED
 end
 
 --- Whether a photo was kept back for an asset that has since been deleted in Photos.

@@ -377,59 +377,89 @@ function M.albumUuid(remoteId)
     return remoteId:match('^[^/]+') or remoteId
 end
 
---- How much of the catalog is offered as evidence of which library Photos is on. Albums and
---- photos are both taken because either can have been deleted, and a few photos come from
---- each collection so that one emptied in Photos cannot use the sample up.
-local WITNESS_ALBUMS = 25
-local WITNESS_PHOTOS = 25
-local WITNESS_PHOTOS_PER_COLLECTION = 3
+--- How many photos are offered as evidence of which library Photos is on.
+local WITNESS_PHOTOS = 100
+
+--- Up to `limit` items spread evenly through a list.
+---
+--- Not its first few, so that whatever those have in common, such as having been cleared out
+--- of Photos together, does not decide the answer.
+---
+--- @param list table An array
+--- @param limit number The most to take
+--- @return table Array of the items picked, in order
+local function spread(list, limit)
+    local count = math.min(limit, #list)
+    local picked = {}
+    for i = 1, count do
+        picked[i] = list[math.floor((i - 1) * #list / count) + 1]
+    end
+    return picked
+end
 
 --- Check that Photos is on the library this catalog has been publishing to.
 ---
---- Asked once, before a reconcile changes anything. A missing album is made again on the
---- understanding that it was deleted, and on a different library every album is missing:
---- making them again there would replace each collection's record of its real album, which
---- would then be unmanaged and gain a second album beside it once the library was back.
+--- A missing album is made again on the understanding that it was deleted, and on a different
+--- library every album is missing: making them again there would replace each collection's
+--- record of its real album, which would then be unmanaged and gain a second album beside it
+--- once the library was back.
 ---
---- Which library this is, is a question about the library and not about any one collection,
---- so it is answered from a sample of the whole catalog. Asked per collection, one whose album
---- and photos really had been deleted looks exactly like a different library.
+--- Which library this is, is a question about the library, so it is answered from the whole
+--- catalog: an even share of photos from every collection, spread through each one. The
+--- helper wants half of them. One is not enough, since a single publish made on the wrong
+--- library leaves a photo there, and albums are no evidence at all, being what is deleted in
+--- the right library and made again in the wrong one.
 ---
 --- @param catalog LrCatalog The active catalog
---- @return table The helper's result: success when Photos holds something recorded here, or
----     when nothing has been published yet
+--- @return table The helper's result: success when Photos holds enough of the sample, or
+---     when no photo has been published yet
 function M.recognizeLibrary(catalog)
-    local albums, assets, seen = {}, {}, {}
-
+    local lists = {}
     for _, service in ipairs(catalog:getPublishServices(_PLUGIN.id)) do
         for _, collection in ipairs(M.allCollections(service)) do
-            if #albums >= WITNESS_ALBUMS and #assets >= WITNESS_PHOTOS then
-                break
-            end
-
-            local album = collection:getRemoteId()
-            if album and album ~= '' and #albums < WITNESS_ALBUMS
-                and not M.isDefaultCollection(collection) then
-                table.insert(albums, album)
-            end
-
-            local taken = 0
-            for _, publishedPhoto in ipairs(collection:getPublishedPhotos()) do
-                if taken >= WITNESS_PHOTOS_PER_COLLECTION or #assets >= WITNESS_PHOTOS then
-                    break
-                end
-                local identifier = Assets.identifier(publishedPhoto:getPhoto())
-                    or publishedPhoto:getRemoteId()
-                if identifier and identifier ~= '' and not seen[identifier] then
-                    seen[identifier] = true
-                    table.insert(assets, identifier)
-                    taken = taken + 1
-                end
+            local publishedPhotos = collection:getPublishedPhotos()
+            if #publishedPhotos > 0 then
+                table.insert(lists, publishedPhotos)
             end
         end
     end
 
-    return Importer.recognizeLibrary(albums, assets)
+    local assets, seen = {}, {}
+    local share = #lists > 0 and math.ceil(WITNESS_PHOTOS / #lists) or 0
+    for _, publishedPhotos in ipairs(lists) do
+        for _, publishedPhoto in ipairs(spread(publishedPhotos, share)) do
+            local identifier = Assets.identifier(publishedPhoto:getPhoto())
+                or publishedPhoto:getRemoteId()
+            if identifier and identifier ~= '' and not seen[identifier]
+                and #assets < WITNESS_PHOTOS then
+                seen[identifier] = true
+                table.insert(assets, identifier)
+            end
+        end
+    end
+
+    return Importer.recognizeLibrary(assets)
+end
+
+--- Whether a missing album may be made again, asked before each one that would be.
+---
+--- The library is asked about once per run. When the catalog at large is not in it, the
+--- photos that go in this album still may be, which is as good a reason to make it here: a
+--- catalog that Photos has mostly been emptied of should not keep a healthy collection from
+--- getting its album back.
+---
+--- @param run table State shared by the collections of one reconcile run
+--- @param catalog LrCatalog The active catalog
+--- @param identifiers table The assets this collection's album should hold
+--- @return table A helper result: success to go ahead, anything else to give back as it is
+local function mayRemakeAlbum(run, catalog, identifiers)
+    if run.recognized == nil then
+        run.recognized = M.recognizeLibrary(catalog)
+    end
+    if not Importer.isLibraryUnrecognized(run.recognized) or #identifiers == 0 then
+        return run.recognized
+    end
+    return Importer.recognizeLibrary(spread(identifiers, WITNESS_PHOTOS))
 end
 
 --- Bring a collection's album, and the identifiers of everything in it, back in line.
@@ -446,8 +476,11 @@ end
 --- publishes them any more, so nothing would ever be able to name them again.
 ---
 --- @param collection LrPublishedCollection The collection to reconcile
+--- @param run table|nil State shared by the collections of one reconcile run, so that the
+---     library is only asked about once. Left out, each call asks for itself.
 --- @return table Result from the helper, plus skipped, adopted, repointed, recreated and deleted
-function M.reconcile(collection)
+function M.reconcile(collection, run)
+    run = run or {}
     if M.isDefaultCollection(collection) then
         -- No album, so nothing to reconcile against.
         logger:info('Skipping ' .. collection:getName() .. ', the default collection has no album')
@@ -519,9 +552,14 @@ function M.reconcile(collection)
     local result = Importer.syncAlbum(albumIdentifier, identifiers)
     local recreated = false
     if Importer.isAlbumMissing(result) then
-        -- Deleted in Photos. The collection is still here, so its album should be too. That
-        -- it was deleted, and Photos is not simply on another library, is `recognizeLibrary`'s
-        -- to settle before any collection gets this far.
+        -- Deleted in Photos, unless Photos is on another library, where every album is
+        -- missing and a new one would take the real one's place in the catalog.
+        local allowed = mayRemakeAlbum(run, catalog, identifiers)
+        if allowed.status ~= Importer.STATUS_SUCCESS then
+            return allowed
+        end
+
+        -- The collection is still here, so its album should be too.
         logger:info('The album for ' .. name .. ' was deleted in Photos, making another')
         local ensured = createAlbum()
         if ensured.status ~= Importer.STATUS_SUCCESS then
