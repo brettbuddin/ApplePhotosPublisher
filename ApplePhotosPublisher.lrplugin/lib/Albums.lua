@@ -391,7 +391,7 @@ end
 --- publishes them any more, so nothing would ever be able to name them again.
 ---
 --- @param collection LrPublishedCollection The collection to reconcile
---- @return table Result from the helper, plus skipped, adopted, repointed and deleted
+--- @return table Result from the helper, plus skipped, adopted, repointed, recreated and deleted
 function M.reconcile(collection)
     if M.isDefaultCollection(collection) then
         -- No album, so nothing to reconcile against.
@@ -462,6 +462,7 @@ function M.reconcile(collection)
 
     logger:info('Reconciling ' .. name .. ' (' .. #identifiers .. ' photos)')
     local result = Importer.syncAlbum(albumIdentifier, identifiers)
+    local recreated = false
     if Importer.isAlbumMissing(result) then
         -- Deleted in Photos. The collection is still here, so its album should be too.
         logger:info('The album for ' .. name .. ' was deleted in Photos, making another')
@@ -471,6 +472,7 @@ function M.reconcile(collection)
         end
         albumIdentifier = ensured.identifier
         result = Importer.syncAlbum(albumIdentifier, identifiers)
+        recreated = true
     end
     if result.status ~= Importer.STATUS_SUCCESS then
         return result
@@ -491,6 +493,9 @@ function M.reconcile(collection)
 
     result.adopted = #adoptions
     result.repointed = #repoints
+    -- Reported, because a missing album is not always a deleted one: with Photos on another
+    -- library every album is missing, and making them all again should not pass unremarked.
+    result.recreated = recreated
 
     -- Last, and only once the album is right: a failure before this point leaves assets that
     -- something can still be pointed back at.

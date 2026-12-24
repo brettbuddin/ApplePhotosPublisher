@@ -12,8 +12,12 @@ _PLUGIN = { id = 'org.buddin.lrphotossync', path = '/plugin' }
 
 local catalog
 local dialogs = {}
+local dialogText
 modules.LrApplication = { activeCatalog = function() return catalog end }
-modules.LrDialogs = { message = function(title) table.insert(dialogs, title) end }
+modules.LrDialogs = { message = function(title, text)
+    table.insert(dialogs, title)
+    dialogText = text
+end }
 modules.LrErrors = { throwUserError = function(message) error(message, 0) end }
 modules.LrTasks = { pcall = pcall, startAsyncTask = function(fn) fn() end }
 modules.LrFunctionContext = { callWithContext = function(_, fn) fn() end }
@@ -420,6 +424,22 @@ local repaired = modulesByPath['lib/Albums'].reconcile(lost)
 assert(repaired.status == 'success' and lost.remoteId == 'made-album')
 assert(table.concat(commands, '|') == 'album sync --identifier deleted-album both'
     .. '|album ensure --name Lost|album sync --identifier made-album both', table.concat(commands, '|'))
+assert(repaired.recreated, 'the caller is told the album had to be made again')
+
+-- The menu action says so, since albums missing wholesale means Photos is on another library.
+do
+    albums = { ['gone-1'] = false, ['gone-2'] = false }
+    local stays = newCollection('Stays', {}, 'here')
+    newCatalog({ newCollection('One', {}, 'gone-1'), newCollection('Two', {}, 'gone-2'), stays })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogs[#dialogs] == 'Albums reconciled')
+    assert(dialogText:find('Updated 3 albums', 1, true), dialogText)
+    assert(dialogText:find('Made 2 albums again that Photos no longer had.', 1, true), dialogText)
+
+    newCatalog({ stays }, { stays })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(not dialogText:find('again', 1, true), dialogText)
+end
 
 -- Any other failure is still a failure, and must leave a superseded copy something can name.
 albums = { ['broken-album'] = 'broken' }

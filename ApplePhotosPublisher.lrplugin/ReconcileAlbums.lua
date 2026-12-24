@@ -100,6 +100,7 @@ LrTasks.startAsyncTask(function()
 
         local failures = {}
         local reconciled, skipped, repointed, deleted = 0, 0, 0, 0
+        local recreated = 0
         for _, collection in ipairs(collections) do
             local result = Albums.reconcile(collection)
             if result.status == Importer.STATUS_SUCCESS then
@@ -109,6 +110,7 @@ LrTasks.startAsyncTask(function()
                     skipped = skipped + 1
                 else
                     reconciled = reconciled + 1
+                    recreated = recreated + (result.recreated and 1 or 0)
                     repointed = repointed + (result.repointed or 0)
                     deleted = deleted + (result.deleted or 0)
                 end
@@ -133,6 +135,12 @@ LrTasks.startAsyncTask(function()
 
         local summary = 'Updated ' .. counted(reconciled, 'album', 'albums')
             .. ' in Apple Photos to match Lightroom.'
+        if recreated > 0 then
+            -- Said outright, since it is also what Photos being on a different library looks
+            -- like, and there the new albums are empty.
+            summary = summary .. '\n\nMade ' .. counted(recreated, 'album', 'albums')
+                .. ' again that Photos no longer had.'
+        end
         if repointed > 0 then
             summary = summary .. '\n\nRe-linked ' .. counted(repointed, 'photo', 'photos')
                 .. ' that named an older copy.'
