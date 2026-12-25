@@ -173,6 +173,17 @@ function M.parseDeleteResult(xml)
     if result.status == 'success' then
         local countStr = getChildText(root, 'deletedCount')
         result.deletedCount = tonumber(countStr) or 0
+        -- The identifiers Photos did not have, which it counts as deleted all the same.
+        result.missing = {}
+        local missingNode = findChild(root, 'missing')
+        if missingNode then
+            for i = 1, missingNode:childCount() or 0 do
+                local node = missingNode:childAtIndex(i)
+                if node and node:type() == 'element' and node:name() == 'identifier' then
+                    table.insert(result.missing, node:text())
+                end
+            end
+        end
     else
         result.errorCode = getChildText(root, 'errorCode')
         result.errorMessage = getChildText(root, 'errorMessage')

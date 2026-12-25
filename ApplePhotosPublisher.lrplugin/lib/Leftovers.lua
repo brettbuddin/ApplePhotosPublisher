@@ -22,9 +22,6 @@ M.PROP_LEFTOVERS = 'leftoverCopies'
 --- How long to wait for the catalog before giving up on writing the list, in seconds.
 local WRITE_TIMEOUT = 10
 
---- How many published assets are looked for to tell which library Photos is on.
-local WITNESS_PHOTOS = 100
-
 --- Split the stored value into identifiers.
 --- @param value string|nil The catalog property
 --- @return table Array of Apple Photos local identifiers
@@ -92,66 +89,24 @@ local function update(catalog, gone, failed)
     end
 end
 
---- Whether Photos has at least half of a sample of these assets.
----
---- Only a plain yes counts. With nothing to look for, or a helper that could not be run,
---- nothing has been learned about the library.
----
---- @param identifiers table Array of Apple Photos local identifiers
---- @return boolean
-local function photosHolds(identifiers)
-    if #identifiers == 0 then
-        return false
-    end
-    -- Identifiers are random, so the first of them in order are as fair a sample as any, and
-    -- the same sample each time.
-    local sample = {}
-    for _, identifier in ipairs(identifiers) do
-        table.insert(sample, identifier)
-    end
-    table.sort(sample)
-    for i = #sample, WITNESS_PHOTOS + 1, -1 do
-        sample[i] = nil
-    end
-    return Importer.recognizeLibrary(sample).status == Importer.STATUS_SUCCESS
-end
-
---- Whether Photos is known to be the library these copies are in.
----
---- The helper counts a copy Photos does not have as deleted. That is right when the user
---- deleted it and wrong when Photos is on another library, where every recorded copy would be
---- forgotten while it sits in the real one.
----
---- Photos holding the assets the collections name says it is the right library. Failing that,
---- so does its holding the copies themselves, since an identifier only means something in the
---- library that issued it. That keeps a catalog Photos has mostly been emptied of from
---- stranding copies that are plainly there.
----
---- @param index table An index from `Albums.buildIndex`
---- @param copies table Array of the recorded identifiers about to be deleted
---- @return boolean
-local function libraryIsRecognized(index, copies)
-    local witnesses = {}
-    for identifier in pairs(index.byAsset) do
-        table.insert(witnesses, identifier)
-    end
-    return photosHolds(witnesses) or photosHolds(copies)
-end
-
 --- Delete replaced copies, along with any left over from before.
 ---
 --- One helper call for all of them, so there is one confirmation dialog. A leftover that a
---- collection names again, as undoing a publish can cause, is not deleted. Nor is any of them
---- unless Photos is known to be the library they are in: they stay recorded for when it is.
+--- collection names again, as undoing a publish can cause, is not deleted.
+---
+--- A recorded copy comes off the list only when Photos had it to delete. The helper counts a
+--- copy Photos does not have as deleted, which says nothing about where the copy is: deleted
+--- by hand, or in another library, where every recorded copy would otherwise be forgotten
+--- while it sits in the real one. So those stay recorded and are asked for again. That is
+--- harmless: Photos does not prompt about a copy it does not have.
 ---
 --- @param catalog LrCatalog The active catalog
 --- @param index table An index from `Albums.buildIndex`
 --- @param superseded table Array of identifiers that have just been replaced
---- @return table Result from the helper, with `remaining`, how many copies it was asked to
----   delete and did not, and `held`, how many recorded copies it was not asked about
+--- @return table Result from the helper, with `remaining`, how many copies are left to delete
 function M.delete(catalog, index, superseded)
     local recorded = M.list(catalog)
-    local deletions, waiting, seen = {}, {}, {}
+    local deletions, seen = {}, {}
 
     for _, identifier in ipairs(superseded) do
         if not seen[identifier] then
@@ -162,23 +117,12 @@ function M.delete(catalog, index, superseded)
     for _, identifier in ipairs(recorded) do
         if not seen[identifier] and not index.byAsset[identifier] then
             seen[identifier] = true
-            table.insert(waiting, identifier)
+            table.insert(deletions, identifier)
         end
     end
 
-    local held = 0
-    if #waiting > 0 and not libraryIsRecognized(index, waiting) then
-        logger:error('Leaving ' .. #waiting .. ' recorded copies alone, since Photos does not '
-            .. 'look like the library they are in')
-        held = #waiting
-        waiting = {}
-    end
-    for _, identifier in ipairs(waiting) do
-        table.insert(deletions, identifier)
-    end
-
     if #deletions == 0 then
-        return { status = Importer.STATUS_SUCCESS, deletedCount = 0, remaining = 0, held = held }
+        return { status = Importer.STATUS_SUCCESS, deletedCount = 0, remaining = 0 }
     end
 
     logger:info('Deleting ' .. #deletions .. ' old copies, '
@@ -192,6 +136,9 @@ function M.delete(catalog, index, superseded)
             for _, identifier in ipairs(deletions) do
                 gone[identifier] = true
             end
+            for _, identifier in ipairs(result.missing or {}) do
+                gone[identifier] = nil
+            end
             update(catalog, gone, {})
         end
     else
@@ -200,7 +147,6 @@ function M.delete(catalog, index, superseded)
         result.remaining = #deletions
         update(catalog, {}, deletions)
     end
-    result.held = held
     return result
 end
 

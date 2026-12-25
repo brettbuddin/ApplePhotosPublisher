@@ -142,20 +142,18 @@ LrTasks.startAsyncTask(function()
         -- was refused or failed, which was this same question a moment ago, nor when Photos
         -- cannot be changed or is on another library. Any other failure is no reason to
         -- leave them.
-        local remaining, held = 0, 0
+        local remaining = 0
         if not deletionsOff and #Leftovers.list(catalog) > 0 then
             local result = Leftovers.delete(catalog, Albums.buildIndex(catalog), {})
             deleted = deleted + (result.deletedCount or 0)
             remaining = result.remaining
-            held = result.held
             if remaining > 0 and not Importer.isUserCancelled(result) then
                 table.insert(failures, 'Old copies: '
                     .. (result.errorMessage or result.errorCode or 'Unknown error'))
             end
         end
 
-        if reconciled == 0 and skipped > 0 and #failures == 0
-            and deleted + remaining + held == 0 then
+        if reconciled == 0 and skipped > 0 and #failures == 0 and deleted + remaining == 0 then
             LrDialogs.message('Nothing to reconcile',
                 'The Apple Photos collection has no album of its own, so there is nothing to '
                 .. 'bring back in line. Select an album you added instead.', 'info')
@@ -182,14 +180,6 @@ LrTasks.startAsyncTask(function()
             summary = summary .. '\n\n' .. counted(remaining, 'old copy is', 'old copies are')
                 .. ' still in Photos. Reconcile again to delete '
                 .. (remaining == 1 and 'it.' or 'them.')
-        end
-        if held > 0 then
-            -- Said, since nothing else would: they stay recorded and are not asked about.
-            summary = summary .. '\n\n' .. counted(held, 'old copy was', 'old copies were')
-                .. ' left alone, because Photos has too few of the photos Lightroom has '
-                .. 'published to be sure it is the library '
-                .. (held == 1 and 'it is in.' or 'they are in.')
-                .. ' If Photos is using a different library, switch it back and reconcile again.'
         end
 
         if #failures == 0 then
