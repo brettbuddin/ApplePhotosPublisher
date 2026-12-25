@@ -39,9 +39,10 @@ protocol PhotoLibrary: Sendable {
 
     /// Deletes assets from the Photos library by their local identifiers.
     /// - Parameter identifiers: The local identifiers of the assets to delete.
-    /// - Returns: How many there were to delete, leaving out any already gone.
+    /// - Returns: The identifiers of the assets there were to delete, as the library has
+    ///   them, leaving out any already gone.
     /// - Throws: ``PhotoKitError/deleteFailed(identifiers:reason:)`` if deletion fails.
-    func deleteAssets(identifiers: [String]) async throws -> Int
+    func deleteAssets(identifiers: [String]) async throws -> [String]
 
     /// Adds an asset to an existing album.
     /// - Parameters:

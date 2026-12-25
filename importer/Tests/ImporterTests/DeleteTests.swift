@@ -46,7 +46,7 @@ struct DeleteTests {
         mock.existingAssets = ["id-1"]
         let output = await DeleteCommand().performDelete(
             photoKit: mock,
-            identifiers: ["id-1", "id-2", "id-3"]
+            identifiers: ["id-1/L0/001", "id-2/L0/001", "id-3/L0/001"]
         )
         let doc = try XMLDocument(xmlString: output)
         let root = try #require(doc.rootElement())
@@ -54,9 +54,9 @@ struct DeleteTests {
         #expect(root.elements(forName: "deletedCount").first?.stringValue == "1")
         let missing = try doc.nodes(forXPath: "/deleteResult/missing/identifier")
             .compactMap(\.stringValue)
-        #expect(missing == ["id-2", "id-3"])
+        #expect(missing == ["id-2/L0/001", "id-3/L0/001"])
         // Still asked for all of them: which exist is Photos' answer to give.
-        #expect(mock.deleteAssetsCalls.first == ["id-1", "id-2", "id-3"])
+        #expect(mock.deleteAssetsCalls.first == ["id-1/L0/001", "id-2/L0/001", "id-3/L0/001"])
     }
 
     /// With nothing missing there is nothing to name.

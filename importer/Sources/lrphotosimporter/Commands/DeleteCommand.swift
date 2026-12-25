@@ -58,17 +58,14 @@ struct DeleteCommand: AsyncParsableCommand {
     ///   - identifiers: Local identifiers of the assets to delete.
     /// - Returns: An XML string describing the result of the deletion.
     func performDelete(photoKit: any PhotoLibrary, identifiers: [String]) async -> String {
-        // Asked before the delete, after which none of them would be found.
-        var missing: [String] = []
-        for identifier in identifiers {
-            if !(await photoKit.assetExists(identifier: identifier.uuidPrefix)) {
-                missing.append(identifier)
-            }
-        }
-
         do {
-            let deleted = try await photoKit.deleteAssets(identifiers: identifiers)
-            return XMLOutput.deleteSuccess(deletedCount: deleted, missing: missing)
+            // What Photos had comes from the delete itself, so the count and the list of
+            // what was missing cannot disagree. Matched on the UUID, which is all of an
+            // identifier that is sure to be the same on both sides.
+            let deleted = Set(
+                try await photoKit.deleteAssets(identifiers: identifiers).map(\.uuidPrefix))
+            let missing = identifiers.filter { !deleted.contains($0.uuidPrefix) }
+            return XMLOutput.deleteSuccess(deletedCount: deleted.count, missing: missing)
         } catch let error as PhotoKitError {
             return XMLOutput.deleteError(code: error.code, message: error.errorDescription ?? "Delete failed")
         } catch {

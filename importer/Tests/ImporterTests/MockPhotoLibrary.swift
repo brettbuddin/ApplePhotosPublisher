@@ -87,10 +87,11 @@ final class MockPhotoLibrary: PhotoLibrary, @unchecked Sendable {
         return importPhotoReturn
     }
 
-    func deleteAssets(identifiers: [String]) async throws -> Int {
+    func deleteAssets(identifiers: [String]) async throws -> [String] {
         deleteAssetsCalls.append(identifiers)
         if let error = deleteAssetsError { throw error }
-        return identifiers.filter { existingAssets?.contains($0) ?? true }.count
+        // On the UUID, as ``assetExists(identifier:)`` is asked.
+        return identifiers.filter { existingAssets?.contains($0.uuidPrefix) ?? true }
     }
 
     func addAsset(identifier: String, toAlbum albumIdentifier: String) async throws {
