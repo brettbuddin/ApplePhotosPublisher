@@ -316,8 +316,8 @@ function M.syncIdentifiers(catalog, repoints)
             -- These collections now reference the asset that was just published, and their
             -- albums already hold it because membership was restored onto it. They are
             -- current, so clear the flag the replacement set on the photo rather than
-            -- leaving them asking to republish work that is already done. The exception is an
-            -- asset that inherited no memberships: publishing is what files it in their albums.
+            -- leaving them asking to republish work that is already done. The exception is a
+            -- collection whose album did not get the asset: publishing is what files it there.
             repoint.publishedPhoto:setEditedFlag(repoint.needsPublish == true)
         end
     end)
@@ -378,6 +378,91 @@ function M.albumUuid(remoteId)
     return remoteId:match('^[^/]+') or remoteId
 end
 
+--- How many photos are offered as evidence of which library Photos is on.
+local WITNESS_PHOTOS = 100
+
+--- Up to `limit` items spread evenly through a list.
+---
+--- Not its first few, so that whatever those have in common, such as having been cleared out
+--- of Photos together, does not decide the answer.
+---
+--- @param list table An array
+--- @param limit number The most to take
+--- @return table Array of the items picked, in order
+local function spread(list, limit)
+    local count = math.min(limit, #list)
+    local picked = {}
+    for i = 1, count do
+        picked[i] = list[math.floor((i - 1) * #list / count) + 1]
+    end
+    return picked
+end
+
+--- Check that Photos is on the library this catalog has been publishing to.
+---
+--- A missing album is made again on the understanding that it was deleted, and on a different
+--- library every album is missing: making them again there would replace each collection's
+--- record of its real album, which would then be unmanaged and gain a second album beside it
+--- once the library was back.
+---
+--- Which library this is, is a question about the library, so it is answered from the whole
+--- catalog: an even share of photos from every collection, spread through each one. The
+--- helper wants half of them. One is not enough, since a single publish made on the wrong
+--- library leaves a photo there, and albums are no evidence at all, being what is deleted in
+--- the right library and made again in the wrong one.
+---
+--- @param catalog LrCatalog The active catalog
+--- @return table The helper's result: success when Photos holds enough of the sample, or
+---     when no photo has been published yet
+function M.recognizeLibrary(catalog)
+    local lists = {}
+    for _, service in ipairs(catalog:getPublishServices(_PLUGIN.id)) do
+        for _, collection in ipairs(M.allCollections(service)) do
+            local publishedPhotos = collection:getPublishedPhotos()
+            if #publishedPhotos > 0 then
+                table.insert(lists, publishedPhotos)
+            end
+        end
+    end
+
+    local assets, seen = {}, {}
+    local share = #lists > 0 and math.ceil(WITNESS_PHOTOS / #lists) or 0
+    for _, publishedPhotos in ipairs(lists) do
+        for _, publishedPhoto in ipairs(spread(publishedPhotos, share)) do
+            local identifier = Assets.identifier(publishedPhoto:getPhoto())
+                or publishedPhoto:getRemoteId()
+            if identifier and identifier ~= '' and not seen[identifier]
+                and #assets < WITNESS_PHOTOS then
+                seen[identifier] = true
+                table.insert(assets, identifier)
+            end
+        end
+    end
+
+    return Importer.recognizeLibrary(assets)
+end
+
+--- Whether a missing album may be made again, asked before each one that would be.
+---
+--- The library is asked about once per run. When the catalog at large is not in it, the
+--- photos that go in this album still may be, which is as good a reason to make it here: a
+--- catalog that Photos has mostly been emptied of should not keep a healthy collection from
+--- getting its album back.
+---
+--- @param run table State shared by the collections of one reconcile run
+--- @param catalog LrCatalog The active catalog
+--- @param identifiers table The assets this collection's album should hold
+--- @return table A helper result: success to go ahead, anything else to give back as it is
+local function mayRemakeAlbum(run, catalog, identifiers)
+    if run.recognized == nil then
+        run.recognized = M.recognizeLibrary(catalog)
+    end
+    if not Importer.isLibraryUnrecognized(run.recognized) or #identifiers == 0 then
+        return run.recognized
+    end
+    return Importer.recognizeLibrary(spread(identifiers, WITNESS_PHOTOS))
+end
+
 --- Bring a collection's album, and the identifiers of everything in it, back in line.
 ---
 --- The repair path for drift Lightroom will never mention: an album edited in Photos, an
@@ -392,8 +477,11 @@ end
 --- publishes them any more, so nothing would ever be able to name them again.
 ---
 --- @param collection LrPublishedCollection The collection to reconcile
---- @return table Result from the helper, plus skipped, adopted, repointed and deleted
-function M.reconcile(collection)
+--- @param run table|nil State shared by the collections of one reconcile run, so that the
+---     library is only asked about once. Left out, each call asks for itself.
+--- @return table Result from the helper, plus skipped, adopted, repointed, recreated and deleted
+function M.reconcile(collection, run)
+    run = run or {}
     if M.isDefaultCollection(collection) then
         -- No album, so nothing to reconcile against.
         logger:info('Skipping ' .. collection:getName() .. ', the default collection has no album')
@@ -465,8 +553,16 @@ function M.reconcile(collection)
 
     logger:info('Reconciling ' .. name .. ' (' .. #identifiers .. ' photos)')
     local result = Importer.syncAlbum(albumIdentifier, identifiers)
+    local recreated = false
     if Importer.isAlbumMissing(result) then
-        -- Deleted in Photos. The collection is still here, so its album should be too.
+        -- Deleted in Photos, unless Photos is on another library, where every album is
+        -- missing and a new one would take the real one's place in the catalog.
+        local allowed = mayRemakeAlbum(run, catalog, identifiers)
+        if allowed.status ~= Importer.STATUS_SUCCESS then
+            return allowed
+        end
+
+        -- The collection is still here, so its album should be too.
         logger:info('The album for ' .. name .. ' was deleted in Photos, making another')
         local ensured = createAlbum()
         if ensured.status ~= Importer.STATUS_SUCCESS then
@@ -474,8 +570,11 @@ function M.reconcile(collection)
         end
         albumIdentifier = ensured.identifier
         result = Importer.syncAlbum(albumIdentifier, identifiers)
+        recreated = true
     end
     if result.status ~= Importer.STATUS_SUCCESS then
+        -- The new album is in Photos whether or not it could be filled.
+        result.recreated = recreated
         return result
     end
 
@@ -494,12 +593,15 @@ function M.reconcile(collection)
 
     result.adopted = #adoptions
     result.repointed = #repoints
+    -- Reported so the caller can say so, since an album coming back should not be a surprise.
+    result.recreated = recreated
 
     -- Last, and only once the album is right: a failure before this point leaves assets that
     -- something can still be pointed back at.
     if #superseded > 0 then
         local deleted = Leftovers.delete(catalog, index, superseded)
         if deleted.status ~= Importer.STATUS_SUCCESS then
+            deleted.recreated = recreated
             return deleted
         end
         result.deleted = deleted.deletedCount

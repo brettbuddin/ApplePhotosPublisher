@@ -203,12 +203,21 @@ enum XMLOutput {
     // MARK: - Delete Results
 
     /// Generates XML for a successful delete operation.
-    /// - Parameter deletedCount: The number of assets that were deleted.
+    /// - Parameters:
+    ///   - deletedCount: The number of assets that were deleted.
+    ///   - missing: The identifiers asked for that the library did not have, as they were given.
     /// - Returns: A complete XML document string.
-    static func deleteSuccess(deletedCount: Int) -> String {
+    static func deleteSuccess(deletedCount: Int, missing: [String] = []) -> String {
         let root = XMLElement(name: "deleteResult")
         root.addChild(XMLElement(name: "status", stringValue: "success"))
         root.addChild(XMLElement(name: "deletedCount", stringValue: String(deletedCount)))
+        if !missing.isEmpty {
+            let missingElement = XMLElement(name: "missing")
+            for identifier in missing {
+                missingElement.addChild(XMLElement(name: "identifier", stringValue: identifier))
+            }
+            root.addChild(missingElement)
+        }
         return xmlString(from: root)
     }
 

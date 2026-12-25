@@ -34,7 +34,7 @@ When publishing, the plugin renders photos as full-size, full-quality sRGB JPEGs
 
 When republishing, album memberships and favorite status in Apple Photos are preserved and the old version is replaced. Changes to title, caption, keywords, GPS, date, or rating will mark a photo for republish.
 
-macOS asks before the old version is deleted. If you decline, the old version stays in Photos and is offered for deletion again the next time the plugin replaces a photo or you reconcile albums. If an album or favorite status can't be restored, the plugin tells you which one and keeps the old version for you to delete yourself.
+macOS asks before the old version is deleted. If you decline, the old version stays in Photos and is offered for deletion again the next time the plugin replaces a photo or you reconcile albums. If an album or favorite status can't be restored, the plugin tells you which one and keeps the old version for you to delete yourself. The album you are publishing to is the exception: the old version is deleted as usual, and reconciling albums puts the photo back in it.
 
 ### Albums
 
@@ -52,7 +52,7 @@ Album deletion goes through the same macOS confirmation dialog as photo deletion
 
 Lightroom only reports what changed, so an album can drift out of step with its collection: one created for a collection whose photos were published earlier starts out empty, and editing an album directly in Photos is invisible to Lightroom.
 
-**Library > Plug-in Extras > Reconcile Apple Photos Albums** sets each album's photos to exactly what its collection holds. It reconciles the published collections selected in the panel, or every one of them, after asking, when nothing is selected. If an album was deleted in Photos, this makes it again.
+**Library > Plug-in Extras > Reconcile Apple Photos Albums** sets each album's photos to exactly what its collection holds. It reconciles the published collections selected in the panel, or every one of them, after asking, when nothing is selected. If an album was deleted in Photos, this makes it again. It will not do that when Photos is missing most of the photos Lightroom has published, since that usually means Photos is using a different library.
 
 ### Removing Photos
 

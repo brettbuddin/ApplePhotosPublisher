@@ -98,6 +98,32 @@ local function addIdentifier(list, value)
     end
 end
 
+--- Whether another collection's album holds the asset a photo has just been given.
+---
+--- A new asset is filed into the album being published and into every album its predecessor
+--- was in, and the helper reports the latter. A collection whose album is not among them has
+--- nothing in Photos to show for the photo, however current its identifier now is. That is
+--- every other collection when the predecessor had been deleted, and it is still one of them
+--- after the first of several has republished.
+---
+--- @param result table A successful per-photo result from the helper, for an imported photo
+--- @param collection LrPublishedCollection Another collection publishing the photo
+--- @return boolean
+local function albumHolds(result, collection)
+    local uuid = Albums.albumUuid(collection:getRemoteId())
+    if not uuid or Albums.isDefaultCollection(collection) then
+        -- No album to be missing from: the default collection never has one, and a collection
+        -- published before albums existed has its album filled by Reconcile.
+        return true
+    end
+    for _, album in ipairs(result.albumsRestored or {}) do
+        if Albums.albumUuid(album.identifier) == uuid then
+            return true
+        end
+    end
+    return false
+end
+
 --- Lightroom publish/export service provider table.
 --- @class PhotosServiceProvider
 local provider = {}
@@ -215,7 +241,12 @@ end
 local function describeMissing(result)
     local parts = {}
     for _, album in ipairs(result.albumsFailed) do
-        table.insert(parts, 'album "' .. (album.title or 'Untitled') .. '"')
+        -- The helper sends an album with no title as an empty one.
+        local title = album.title
+        if not title or title == '' then
+            title = 'Untitled'
+        end
+        table.insert(parts, 'album "' .. title .. '"')
     end
     if result.favoriteFailed then
         table.insert(parts, 'favorite')
@@ -223,14 +254,21 @@ local function describeMissing(result)
     return #parts > 0 and table.concat(parts, ', ') or nil
 end
 
---- Whether a photo could not be put in this collection's album.
+--- Whether the copy a photo replaced is the only record of something it had.
+---
+--- Its favorite status is, and so are the albums it was in. The album being published to is
+--- not: the collection says the photo belongs there, so reconciling puts it back, and a photo
+--- new to the collection was never in that album to begin with.
+---
 --- @param result table A successful per-photo result from the helper
---- @param collection LrPublishedCollection
+--- @param targetUuid string|nil The UUID of the album being published to
 --- @return boolean
-local function failedAlbum(result, collection)
-    local uuid = Albums.albumUuid(collection:getRemoteId())
+local function onlyOldCopyRecords(result, targetUuid)
+    if result.favoriteFailed then
+        return true
+    end
     for _, album in ipairs(result.albumsFailed) do
-        if uuid and Albums.albumUuid(album.identifier) == uuid then
+        if not targetUuid or Albums.albumUuid(album.identifier) ~= targetUuid then
             return true
         end
     end
@@ -253,11 +291,12 @@ end
 --- @return table|nil The album the helper resolved, as {identifier, created}
 local function importPhotoBatch(progressScope, renditionPhotos, context)
     local batchPhotos = {}
-    for i, rp in ipairs(renditionPhotos) do
-        -- Results are matched on this rather than on the path, which nothing guarantees is
+    for _, rp in ipairs(renditionPhotos) do
+        -- Results are matched on Lightroom's identifier for the photo, the same key the index
+        -- and the reuse decision use, rather than on the path, which nothing guarantees is
         -- unique. Two photos taking each other's result would record one's asset on the other
         -- and delete the asset that was really theirs.
-        rp.id = tostring(i)
+        rp.id = tostring(rp.photo.localIdentifier)
         table.insert(batchPhotos, {
             id = rp.id,
             path = rp.path,
@@ -287,6 +326,9 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
     local batchResult = Importer.importPhotos(batchPhotos, context.album)
 
     if batchResult.status == Importer.STATUS_SUCCESS then
+        -- The album the helper filed the batch into, which it may only just have made.
+        local targetUuid = Albums.albumUuid((batchResult.album and batchResult.album.identifier)
+            or (context.album and context.album.identifier))
         for _, rp in ipairs(renditionPhotos) do
             local result = batchResult.results[rp.id]
 
@@ -303,30 +345,36 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
                 local superseded = Albums.supersededAssets(
                     context.index, rp.photo, result.localIdentifier)
                 local missing = describeMissing(result)
+                local keepPrevious = onlyOldCopyRecords(result, targetUuid)
                 local kept = nil
+                local replaced = {}
                 for _, remoteId in ipairs(superseded) do
-                    if missing and remoteId == rp.previousIdentifier then
+                    if keepPrevious and remoteId == rp.previousIdentifier then
                         -- The only record of the albums and favorite status that did not make
                         -- it onto the new copy, so it is not ours to throw away.
                         kept = remoteId
                         outcome.kept = outcome.kept + 1
                     else
                         table.insert(outcome.superseded, remoteId)
+                        table.insert(replaced, remoteId)
                     end
                 end
                 if missing then
+                    -- Named as the dialog names it, which sends the reader here for the
+                    -- photos it had no room to list.
                     local name = rp.photo:getFormattedMetadata('fileName') or 'A photo'
-                    table.insert(outcome.incomplete, name .. ': ' .. missing)
-                    logger:error('Could not restore ' .. missing .. ' on ' .. result.localIdentifier
-                        .. (kept and (', keeping ' .. kept) or ''))
+                    -- Marked one by one, since a batch can keep some old copies and not others.
+                    table.insert(outcome.incomplete,
+                        name .. ': ' .. missing .. (kept and ' (old copy kept)' or ''))
+                    logger:error('Could not restore ' .. missing .. ' on ' .. name .. ' ('
+                        .. result.localIdentifier .. ')'
+                        .. (kept and (', old copy kept: ' .. kept) or ''))
                 end
 
-                -- A photo with no asset of its own had nothing for the import to inherit album
-                -- memberships from, so the other collections' albums do not hold the new asset.
-                local albumsMissIt = Assets.identifier(rp.photo) == nil
-
                 -- The other collections publishing this photo are told about the asset
-                -- before it is deleted out from under them.
+                -- before it is deleted out from under them. One whose album did not get the
+                -- asset keeps asking to publish, since that is what files it there. A reused
+                -- asset is where it was, so no album has lost it and none is asked to.
                 for _, entry in ipairs(Albums.staleEntries(
                     context.index, rp.photo, result.localIdentifier, context.localCollectionId)) do
                     table.insert(outcome.repoints, {
@@ -334,7 +382,8 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
                         identifier = result.localIdentifier,
                         url = result.url,
                         name = entry.collection:getName(),
-                        needsPublish = albumsMissIt or failedAlbum(result, entry.collection),
+                        needsPublish = not result.reused
+                            and not albumHolds(result, entry.collection),
                     })
                 end
 
@@ -349,8 +398,8 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
                     outcome.published = outcome.published + 1
                     line = 'Published photo -> ' .. result.localIdentifier
                 end
-                if #superseded > 0 then
-                    line = line .. ', replacing ' .. table.concat(superseded, ' ')
+                if #replaced > 0 then
+                    line = line .. ', replacing ' .. table.concat(replaced, ' ')
                 end
                 logger:info(line)
             else
@@ -415,8 +464,8 @@ local function reportIncomplete(outcome)
         .. 'or their favorite status:\n\n' .. table.concat(lines, '\n')
         .. '\n\nPlease set these yourself in Photos.'
     if outcome.kept > 0 then
-        message = message .. ' The old copies have been kept so you can check them. Delete them '
-            .. 'in Photos when you are done, because the plugin will not.'
+        message = message .. ' Where an old copy was kept, it is still in Photos so you can '
+            .. 'check it. Delete it there when you are done, because the plugin will not.'
     end
     LrDialogs.message('Some albums or favorites were not restored', message, 'warning')
 end

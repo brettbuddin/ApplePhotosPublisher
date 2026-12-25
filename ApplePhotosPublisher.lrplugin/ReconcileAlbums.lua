@@ -109,8 +109,15 @@ LrTasks.startAsyncTask(function()
 
         local failures = {}
         local reconciled, skipped, repointed, deleted = 0, 0, 0, 0
+        local recreated = 0
+        -- Set by a failure that asking Photos to delete anything more would only repeat.
+        local deletionsOff = false
+        -- Shared by every collection, so Photos is asked which library it is on only once.
+        local run = {}
         for _, collection in ipairs(collections) do
-            local result = Albums.reconcile(collection)
+            local result = Albums.reconcile(collection, run)
+            -- Counted even when the rest failed, since the new album is in Photos either way.
+            recreated = recreated + (result.recreated and 1 or 0)
             if result.status == Importer.STATUS_SUCCESS then
                 if result.skipped then
                     -- The default collection has no album, so it is not one of the albums
@@ -125,18 +132,26 @@ LrTasks.startAsyncTask(function()
                 local message = result.errorMessage or result.errorCode or 'Unknown error'
                 table.insert(failures, collection:getName() .. ': ' .. message)
                 logger:error('Reconcile failed for ' .. collection:getName() .. ': ' .. message)
-                if Importer.isAuthorizationError(result) then
-                    -- Access is missing for all of them, so stop rather than repeat the
-                    -- same failure once per collection.
+                if Importer.isAuthorizationError(result)
+                    or Importer.isLibraryUnrecognized(result) then
+                    -- Access is missing for all of them, or Photos is on another library
+                    -- for all of them, so stop rather than repeat the same failure once per
+                    -- collection.
+                    deletionsOff = true
                     break
                 end
+                -- Only a failed deletion of old copies leaves copies remaining. They are
+                -- recorded now and were asked about a moment ago.
+                deletionsOff = deletionsOff or (result.remaining or 0) > 0
             end
         end
 
-        -- Old copies an earlier publish could not delete. Not after a failure, which may have
-        -- been the user refusing this same question a moment ago.
+        -- Old copies an earlier publish could not delete. Not after a deletion in this run
+        -- was refused or failed, which was this same question a moment ago, nor when Photos
+        -- cannot be changed or is on another library. Any other failure is no reason to
+        -- leave them.
         local remaining = 0
-        if #failures == 0 and #Leftovers.list(catalog) > 0 then
+        if not deletionsOff and #Leftovers.list(catalog) > 0 then
             local result = Leftovers.delete(catalog, Albums.buildIndex(catalog), {})
             deleted = deleted + (result.deletedCount or 0)
             remaining = result.remaining
@@ -155,6 +170,11 @@ LrTasks.startAsyncTask(function()
 
         local summary = 'Updated ' .. counted(reconciled, 'album', 'albums')
             .. ' in Apple Photos to match Lightroom.'
+        if recreated > 0 then
+            -- Said outright, since an album coming back should not be a surprise.
+            summary = summary .. '\n\nMade ' .. counted(recreated, 'album', 'albums')
+                .. ' again that Photos no longer had.'
+        end
         if repointed > 0 then
             summary = summary .. '\n\nRe-linked ' .. counted(repointed, 'photo', 'photos')
                 .. ' that named an older copy.'

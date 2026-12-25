@@ -47,14 +47,28 @@ struct DeleteCommand: AsyncParsableCommand {
     }
 
     /// Performs the delete operation against the given photo library.
+    ///
+    /// An asset the library does not have is the state the caller asked for, so it is not an
+    /// error. It is reported, though: an identifier only means something in the library that
+    /// issued it, so the caller cannot tell an asset deleted by hand from one that is in
+    /// another library unless it knows Photos never had it here.
+    ///
     /// - Parameters:
     ///   - photoKit: The photo library to delete assets from.
     ///   - identifiers: Local identifiers of the assets to delete.
     /// - Returns: An XML string describing the result of the deletion.
     func performDelete(photoKit: any PhotoLibrary, identifiers: [String]) async -> String {
+        // Asked before the delete, after which none of them would be found.
+        var missing: [String] = []
+        for identifier in identifiers {
+            if !(await photoKit.assetExists(identifier: identifier.uuidPrefix)) {
+                missing.append(identifier)
+            }
+        }
+
         do {
             let deleted = try await photoKit.deleteAssets(identifiers: identifiers)
-            return XMLOutput.deleteSuccess(deletedCount: deleted)
+            return XMLOutput.deleteSuccess(deletedCount: deleted, missing: missing)
         } catch let error as PhotoKitError {
             return XMLOutput.deleteError(code: error.code, message: error.errorDescription ?? "Delete failed")
         } catch {

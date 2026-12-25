@@ -6,7 +6,8 @@ import Foundation
 /// Each entry represents a photo to import, optionally referencing a previously
 /// published photo whose album memberships and favorite status should be preserved.
 struct ManifestPhoto {
-    /// The plugin's name for this photo within the batch, echoed back on its result.
+    /// Lightroom's identifier for this photo, echoed back on its result and otherwise opaque
+    /// here.
     ///
     /// Paths are not guaranteed to be unique, so they cannot say whose result is whose.
     let id: String?
