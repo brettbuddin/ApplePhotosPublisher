@@ -327,14 +327,12 @@ struct ImportCommand: AsyncParsableCommand {
         // Import the photo
         let newIdentifier: String
         do {
-            newIdentifier = try await photoKit.importPhoto(from: fileURL)
+            newIdentifier = try await photoKit.importPhoto(from: fileURL, created: journal?.record)
         } catch let error as PhotoKitError {
             return .error(path: path, code: error.code, message: error.errorDescription ?? "Import failed")
         } catch {
             return .error(path: path, code: "IMPORT_FAILED", message: error.localizedDescription)
         }
-
-        journal?.record(newIdentifier)
 
         let restored = await restore(
             photoKit: photoKit, onto: newIdentifier, albums: albumsToRestore, favorite: wasFavorite)

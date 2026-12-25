@@ -24,9 +24,13 @@ struct ImportJournal {
     private let handle: FileHandle
 
     /// Creates the journal, or returns `nil` if the file cannot be written.
+    ///
+    /// The import goes ahead without one, so a failure is said on stderr, which reaches the
+    /// plugin's log. Otherwise nothing would explain copies left behind by a failed batch.
     init?(path: String) {
         guard FileManager.default.createFile(atPath: path, contents: nil),
               let handle = FileHandle(forWritingAtPath: path) else {
+            Self.warn("Could not create the import journal at \(path)")
             return nil
         }
         self.handle = handle
@@ -34,6 +38,14 @@ struct ImportJournal {
 
     /// Adds an asset that is now in the library.
     func record(_ identifier: String) {
-        try? handle.write(contentsOf: Data((identifier + "\n").utf8))
+        do {
+            try handle.write(contentsOf: Data((identifier + "\n").utf8))
+        } catch {
+            Self.warn("Could not journal \(identifier): \(error.localizedDescription)")
+        }
+    }
+
+    private static func warn(_ message: String) {
+        FileHandle.standardError.write(Data(("Warning: " + message + "\n").utf8))
     }
 }

@@ -81,9 +81,14 @@ final class MockPhotoLibrary: PhotoLibrary, @unchecked Sendable {
         if let error = setFavoriteError { throw error }
     }
 
-    func importPhoto(from url: URL) async throws -> String {
+    /// Runs once the asset has been reported as created and before the import returns.
+    var afterCreated: (() -> Void)?
+
+    func importPhoto(from url: URL, created: ((String) -> Void)?) async throws -> String {
         importPhotoCalls.append(url)
         if let error = importPhotoError { throw error }
+        created?(importPhotoReturn)
+        afterCreated?()
         return importPhotoReturn
     }
 

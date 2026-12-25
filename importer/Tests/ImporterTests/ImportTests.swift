@@ -157,6 +157,41 @@ struct ImportTests {
         #expect(try IdentifierFile.read(log.path) == ["new-id/L0/001"])
     }
 
+    /// An asset is journaled the moment it exists. Left until the import returned, it would
+    /// go unlisted if the helper died while waiting for Photos to make it queryable.
+    @Test func journalsAnAssetBeforeTheImportReturns() async throws {
+        let directory = FileManager.default.temporaryDirectory
+        let tmp = directory.appendingPathComponent("test-\(UUID()).jpg")
+        let log = directory.appendingPathComponent("journal-\(UUID())")
+        try Data([0xFF, 0xD8]).write(to: tmp)
+        defer {
+            try? FileManager.default.removeItem(at: tmp)
+            try? FileManager.default.removeItem(at: log)
+        }
+
+        let mock = MockPhotoLibrary()
+        mock.importPhotoReturn = "new-id/L0/001"
+        var journaled: [String] = []
+        mock.afterCreated = { journaled = (try? IdentifierFile.read(log.path)) ?? [] }
+        _ = await ImportCommand().importSinglePhoto(
+            photoKit: mock, path: tmp.path, previousIdentifier: nil,
+            journal: ImportJournal(path: log.path))
+        #expect(journaled == ["new-id/L0/001"])
+    }
+
+    /// A journal that cannot be made does not stop the import.
+    @Test func importsWithoutAJournalThatCannotBeMade() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test-\(UUID()).jpg")
+        try Data([0xFF, 0xD8]).write(to: tmp)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let journal = ImportJournal(path: "/nonexistent-\(UUID())/journal")
+        #expect(journal == nil)
+        let result = await ImportCommand().importSinglePhoto(
+            photoKit: MockPhotoLibrary(), path: tmp.path, previousIdentifier: nil, journal: journal)
+        #expect(result.status == "success")
+    }
+
     @Test func batchReportsEachAlbumThatRefusedThePhotoOnce() async throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test-\(UUID()).jpg")
         try Data([0xFF, 0xD8]).write(to: tmp)

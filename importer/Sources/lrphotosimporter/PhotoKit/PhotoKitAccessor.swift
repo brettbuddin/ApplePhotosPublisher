@@ -167,9 +167,11 @@ final class PhotoKitAccessor: PhotoLibrary, @unchecked Sendable {
     // MARK: - Import
 
     /// Import a photo from a file URL
-    /// - Parameter url: The file URL of the photo to import
+    /// - Parameters:
+    ///   - url: The file URL of the photo to import
+    ///   - created: Called with the identifier once the asset exists
     /// - Returns: The local identifier of the imported asset
-    func importPhoto(from url: URL) async throws -> String {
+    func importPhoto(from url: URL, created: ((String) -> Void)?) async throws -> String {
         var localIdentifier: String?
 
         try await PHPhotoLibrary.shared().performChanges {
@@ -188,6 +190,10 @@ final class PhotoKitAccessor: PhotoLibrary, @unchecked Sendable {
                 reason: "Asset placeholder not created"
             )
         }
+
+        // The asset is in the library from here on, so the caller hears of it now and not
+        // after the wait below, during which a helper that dies would leave it unreported.
+        created?(identifier)
 
         // Verify the UUID is queryable with retries
         let maxRetries = 3
