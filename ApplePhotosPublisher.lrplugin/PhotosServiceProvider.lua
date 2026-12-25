@@ -793,9 +793,10 @@ end
 --- them back.
 ---
 --- Deleting the photos raises a dialog of its own. Photos left by a refusal or a failure
---- there are written down as old copies, since nothing in the catalog would name them again
---- once the collection is gone. Should the user have Lightroom put the collection back, it
---- names them again and they are left alone.
+--- there stay in Photos, and nothing records them if the collection stays deleted. They are
+--- not written down as old copies: that list spares a copy only while a collection names it,
+--- and these are still their photos' own assets, which a later sweep would delete from
+--- under a collection that Lightroom had put back.
 ---
 --- @param publishSettings table Current publish settings
 --- @param info table Lifecycle info, including remoteId
@@ -845,14 +846,11 @@ function provider.deletePublishedCollection(publishSettings, info)
 
     logger:info('Deleting ' .. #deletions.order .. ' photos with the collection, keeping '
         .. kept .. ' others publish')
-    local result = Leftovers.delete(catalog, index, deletions.order)
-    if result.status ~= Importer.STATUS_SUCCESS then
+    local result = Importer.deletePhotos(deletions.order)
+    if result.status ~= Importer.STATUS_SUCCESS and hadAlbum then
         -- "May", because a helper that crashed or was lost track of can have deleted them.
-        result.errorMessage = (hadAlbum
-                and 'The album was deleted, but its photos may still be in Photos. ' or '')
+        result.errorMessage = 'The album was deleted, but its photos may still be in Photos. '
             .. (result.errorMessage or result.errorCode or '')
-            .. '\n\nIf you keep the collection deleted, the plugin offers to delete them again '
-            .. 'the next time it replaces a photo or you reconcile albums.'
     end
     requireSuccess(result, 'delete the photos from Apple Photos')
     tryBookkeeping('forget the deleted assets', Assets.forget, catalog, forget)

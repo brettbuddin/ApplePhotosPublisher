@@ -783,22 +783,28 @@ local fine, failure = pcall(provider.deletePublishedCollection, {},
     { publishedCollection = newStyle, remoteId = 'new-album', photoIds = { 'late' } })
 deleteFailure = nil
 assert(not fine and failure:find('The album was deleted, but its photos may still be in Photos', 1, true))
-assert(failure:find('offers to delete them again', 1, true), failure)
+-- Those photos are not written down as old copies. They are still their photos' own assets,
+-- and that list would not spare them once Lightroom had put the collection back.
+assert(catalog.leftoverCopies == nil, tostring(catalog.leftoverCopies))
 
--- With the collection gone nothing names those photos, so they are written down and go with
--- the next deletion. Put back by Lightroom, the collection names them and they stay.
-assert(catalog.leftoverCopies == 'late', tostring(catalog.leftoverCopies))
-local Leftovers, Albums = modulesByPath['lib/Leftovers'], modulesByPath['lib/Albums']
-Leftovers.delete(catalog, Albums.buildIndex(catalog), {})
-assert(library.late and catalog.leftoverCopies == 'late', 'still published by the collection')
-newCatalog({})
-catalog.leftoverCopies = 'late'
-Leftovers.delete(catalog, Albums.buildIndex(catalog), {})
-assert(not library.late and catalog.leftoverCopies == nil)
+-- Put back and reconciled, a photo whose row had drifted keeps the copy it names.
+library = { photocopy = true, rowcopy = true }
+local returned = newPhoto('photocopy')
+local returnedRow = newPublishedPhoto(returned, 'rowcopy')
+local back = newCollection('Back', { returnedRow }, 'back-album')
+newCatalog({ back }, { back })
+deleteFailure = 'USER_CANCELLED'
+pcall(provider.deletePublishedCollection, {},
+    { publishedCollection = back, remoteId = 'back-album', photoIds = { 'rowcopy' } })
+deleteFailure = nil
+dofile(ROOT .. 'ReconcileAlbums.lua')
+assert(library.photocopy and not library.rowcopy, 'only the copy nothing names goes')
+assert(Assets.identifier(returned) == 'photocopy' and returnedRow.remoteId == 'photocopy')
 print('PASS: deleting a collection handles a missing album and a refused deletion')
 
 -- Photos not having a recorded copy says nothing about where the copy is, so it stays
 -- recorded. On another library that is every one of them.
+local Leftovers, Albums = modulesByPath['lib/Leftovers'], modulesByPath['lib/Albums']
 local here, there = newPhoto('here'), newPhoto('there')
 local hereRow = newPublishedPhoto(here, 'here')
 local settled = newCollection('Settled', { hereRow, newPublishedPhoto(there, 'there') },
