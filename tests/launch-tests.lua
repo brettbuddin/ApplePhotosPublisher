@@ -7,8 +7,8 @@ function import(name) return assert(modules[name], name) end
 modules.LrFileUtils = { delete = function(path)
     deleted[path] = true
     os.remove(path)
-end }
-modules.LrTasks = { execute = function(command) return execute(command) end }
+end, chooseUniqueFileName = function(path) return path end }
+modules.LrTasks = { execute = function(command) return execute(command) end, pcall = pcall }
 modules.LrPathUtils = { child = function(parent, child) return parent .. '/' .. child end }
 modules.LrDate = { currentTime = function() return 1 end }
 modules.LrPathUtils.getStandardFilePath = function() return '/tmp' end

@@ -25,7 +25,20 @@ end }
 modules.LrErrors = { throwUserError = function(message) error(message, 0) end }
 modules.LrTasks = { pcall = pcall, startAsyncTask = function(fn) fn() end }
 modules.LrFunctionContext = { callWithContext = function(_, fn) fn() end }
-modules.LrFileUtils = { delete = os.remove }
+modules.LrFileUtils = {
+    delete = os.remove,
+    -- As the SDK has it: the path as given unless a file is there, and then one beside it.
+    chooseUniqueFileName = function(path)
+        local candidate, n = path, 1
+        while true do
+            local file = io.open(candidate, 'r')
+            if not file then return candidate end
+            file:close()
+            n = n + 1
+            candidate = path:gsub('(%.[^./]*)$', '-' .. n .. '%1')
+        end
+    end,
+}
 modules.LrDate = { currentTime = function() return 'publish-tests' end }
 modules.LrPathUtils = {
     child = function(parent, child) return parent .. '/' .. child end,
@@ -85,6 +98,8 @@ local restoreFailure = '' -- extra XML on each imported photo's result
 local crashAfter -- how many photos the helper imports before dying
 local deleteFailure -- error code deletions fail with
 local duringDelete -- what else happens while a deletion waits on Photos and the user
+local launchError -- raised by the launcher once the helper has run
+local helperFiles = {} -- every file the plugin has handed the helper
 local logLines = {}
 
 local function childText(node, name)
@@ -173,6 +188,11 @@ modulesByPath['lib/Shell'] = {
         -- Record the listed assets in place of the file that holds them.
         local assets = {}
         local shown = table.concat(arguments, ' ')
+        for i = 2, #arguments do
+            if arguments[i - 1]:find('^%-%-') and arguments[i]:find('^/tmp/') then
+                table.insert(helperFiles, arguments[i])
+            end
+        end
         if arguments[#arguments - 1] == '--assets-from' then
             assets = {}
             for id in readFile(arguments[#arguments]):gmatch('[^\n]+') do table.insert(assets, id) end
@@ -225,6 +245,7 @@ modulesByPath['lib/Shell'] = {
             xml = '<collectionResult><status>success</status><identifier>made-album</identifier>'
                 .. '</collectionResult>'
         end
+        if launchError then error(launchError, 0) end
         return 0, xml, '', { state = 'exited', exitCode = 0, rawStatus = 0 }
     end,
 }
@@ -904,3 +925,34 @@ assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
 assert(not library.spare and not library.drifted and catalog.leftoverCopies == nil)
 albums = {}
 print('PASS: reconcile clears old copies unless a deletion has just been refused or failed')
+
+-- Two tasks handing the helper a list at the same moment must not share a file. The clock
+-- here never moves, which is the worst case. A launch that raises leaves no file behind.
+do
+    local Importer = modulesByPath['lib/Importer']
+    library = { mine = true, theirs = true }
+    helperFiles = {}
+    local nested
+    duringDelete = function()
+        duringDelete = nil
+        nested = Importer.syncAlbum('other-album', { 'theirs' })
+    end
+    local outer = Importer.deletePhotos({ 'mine' })
+    assert(outer.status == 'success' and nested.status == 'success')
+    assert(#helperFiles == 2 and helperFiles[1] ~= helperFiles[2], table.concat(helperFiles, ' '))
+    assert(not library.mine and library.theirs, 'each helper worked on its own list')
+
+    helperFiles = {}
+    launchError = 'the task was cancelled'
+    local ok, raised = pcall(Importer.syncAlbum, 'other-album', { 'theirs' })
+    assert(not ok and raised == 'the task was cancelled', tostring(raised))
+    ok = pcall(Importer.importPhotos, { { id = '1', path = '/tmp/IMG_0001.jpg' } }, nil)
+    launchError = nil
+    assert(not ok and #helperFiles == 3, 'a list, a manifest and a journal: ' .. #helperFiles)
+    for _, path in ipairs(helperFiles) do
+        local file = io.open(path, 'r')
+        if file then file:close() end
+        assert(not file, path .. ' was left behind')
+    end
+end
+print('PASS: helper files are not shared between tasks or left behind')

@@ -11,6 +11,7 @@
 local LrDate = import 'LrDate'
 local LrFileUtils = import 'LrFileUtils'
 local LrPathUtils = import 'LrPathUtils'
+local LrTasks = import 'LrTasks'
 local LrXml = import 'LrXml'
 
 local pluginLoad = require 'PluginModuleLoader'
@@ -209,17 +210,25 @@ end
 local function writeHelperFile(prefix, extension, content)
     local tempDir = LrPathUtils.getStandardFilePath('temp')
     local name = prefix .. tostring(LrDate.currentTime()) .. extension
-    local path = LrPathUtils.child(tempDir, name)
+    -- The clock alone does not make a name. Two tasks that get here in the same tick would
+    -- share one, and a helper would then delete or sync the other task's list.
+    local path = LrFileUtils.chooseUniqueFileName(LrPathUtils.child(tempDir, name))
 
+    local file
     local ok, err = pcall(function()
         -- Closing is what flushes, so a full disk can show up only there. A list cut short
         -- would take photos out of an album.
-        local file = assert(io.open(path, 'w'))
+        file = assert(io.open(path, 'w'))
         assert(file:write(content))
-        assert(file:close())
+        local closing = file
+        file = nil
+        assert(closing:close())
     end)
 
     if not ok then
+        if file then
+            pcall(file.close, file)
+        end
         LrFileUtils.delete(path)
         return nil, tostring(err)
     end
@@ -245,8 +254,13 @@ local function withAssetsFile(arguments, identifiers, run)
     end
     table.insert(arguments, '--assets-from')
     table.insert(arguments, path)
-    local result = run(arguments)
+    -- The file goes whether or not the helper could be run. LrTasks.pcall because launching
+    -- the helper yields.
+    local ok, result = LrTasks.pcall(run, arguments)
     LrFileUtils.delete(path)
+    if not ok then
+        error(result, 0)
+    end
     return result
 end
 
@@ -305,10 +319,17 @@ function M.importPhotos(photos, album)
     local journalPath = manifestPath .. '.journal'
     local appPath = getAppPath()
     logger:info('Launching batch import via Launch Services: ' .. appPath)
-    local launchStatus, output, diagnostics, termination = Shell.executeAppWithOutput(
-        appPath, { 'import', '--manifest', manifestPath, '--journal', journalPath })
+    -- LrTasks.pcall, so that the manifest and the journal go even if the launch raises.
+    local ok, launchStatus, output, diagnostics, termination = LrTasks.pcall(
+        Shell.executeAppWithOutput, appPath,
+        { 'import', '--manifest', manifestPath, '--journal', journalPath })
     LrFileUtils.delete(manifestPath)
+    -- Read once, here. Taking it away is also what tells a helper the launcher lost track
+    -- of, and which is still running, to import nothing more.
     local journal = takeJournal(journalPath)
+    if not ok then
+        error(launchStatus, 0)
+    end
     if diagnostics and diagnostics ~= '' then
         logger:info('Batch import diagnostics:\n' .. diagnostics)
     end
