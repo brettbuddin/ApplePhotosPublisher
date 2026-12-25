@@ -103,7 +103,7 @@ LrTasks.startAsyncTask(function()
         local reconciled, skipped, repointed, deleted = 0, 0, 0, 0
         local recreated = 0
         -- Set by a failure that asking Photos to delete anything more would only repeat.
-        local refused = false
+        local deletionsOff = false
         -- Shared by every collection, so Photos is asked which library it is on only once.
         local run = {}
         for _, collection in ipairs(collections) do
@@ -129,18 +129,21 @@ LrTasks.startAsyncTask(function()
                     -- Access is missing for all of them, or Photos is on another library
                     -- for all of them, so stop rather than repeat the same failure once per
                     -- collection.
-                    refused = true
+                    deletionsOff = true
                     break
                 end
-                refused = refused or Importer.isUserCancelled(result)
+                -- Only a failed deletion of old copies leaves copies remaining. They are
+                -- recorded now and were asked about a moment ago.
+                deletionsOff = deletionsOff or (result.remaining or 0) > 0
             end
         end
 
-        -- Old copies an earlier publish could not delete. Not after the user refused a
-        -- deletion, which was this same question a moment ago, nor when Photos cannot be
-        -- changed or is on another library. Any other failure is no reason to leave them.
+        -- Old copies an earlier publish could not delete. Not after a deletion in this run
+        -- was refused or failed, which was this same question a moment ago, nor when Photos
+        -- cannot be changed or is on another library. Any other failure is no reason to
+        -- leave them.
         local remaining, held = 0, 0
-        if not refused and #Leftovers.list(catalog) > 0 then
+        if not deletionsOff and #Leftovers.list(catalog) > 0 then
             local result = Leftovers.delete(catalog, Albums.buildIndex(catalog), {})
             deleted = deleted + (result.deletedCount or 0)
             remaining = result.remaining

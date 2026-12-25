@@ -786,25 +786,29 @@ assert(log:find('on IMG_' .. starred.localIdentifier .. ' (' .. attempt.recorded
 assert(not log:find('replacing was', 1, true), 'a kept copy was not replaced')
 print('PASS: an old copy is kept only for what it alone records')
 
--- A collection that cannot be reconciled is no reason to leave old copies behind. The user
--- refusing a deletion is, since it is the same question again.
+-- A collection that cannot be reconciled is no reason to leave old copies behind. A deletion
+-- in the same run that did not go through is, since it is the same question again.
 library = { solid = true, drifted = true, spare = true }
 albums = { ['stuck-album'] = 'broken' }
 local solid = newPhoto('solid')
 local solidRow = newPublishedPhoto(solid, 'drifted')
 newCatalog({ newCollection('Stuck', {}, 'stuck-album'),
     newCollection('Fine', { solidRow }, 'fine-album') })
-catalog.leftoverCopies = 'spare'
-deleteFailure = 'USER_CANCELLED'
-dofile(ROOT .. 'ReconcileAlbums.lua')
-local deletions = 0
-for _, command in ipairs(commands) do
-    if command:find('^delete ') then deletions = deletions + 1 end
+-- Whether the user refused or Photos failed, the copies were asked about a moment ago.
+for _, failure in ipairs({ 'USER_CANCELLED', 'DELETE_FAILED' }) do
+    solidRow.remoteId, catalog.leftoverCopies = 'drifted', 'spare'
+    deleteFailure, commands = failure, {}
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    local deletions = 0
+    for _, command in ipairs(commands) do
+        if command:find('^delete ') then deletions = deletions + 1 end
+    end
+    assert(deletions == 1 and library.spare, 'asked once, not again for the copies left over')
+    assert(not dialogText:find('Old copies:', 1, true), 'and its failure is reported once')
 end
-assert(deletions == 1 and library.spare, 'asked once, not again for the copies left over')
 deleteFailure = nil
 dofile(ROOT .. 'ReconcileAlbums.lua')
 assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
 assert(not library.spare and not library.drifted and catalog.leftoverCopies == nil)
 albums = {}
-print('PASS: reconcile clears old copies unless the user refused or Photos cannot be changed')
+print('PASS: reconcile clears old copies unless a deletion has just been refused or failed')
