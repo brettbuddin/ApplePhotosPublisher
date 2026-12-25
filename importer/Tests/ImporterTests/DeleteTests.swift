@@ -21,6 +21,24 @@ struct DeleteTests {
         #expect(mock.deleteAssetsCalls.first == ["id-1", "id-2"])
     }
 
+    @Test func countsOnlyPhotosThatWereStillThere() async throws {
+        let mock = MockPhotoLibrary()
+        mock.existingAssets = ["id-1"]
+        let output = await DeleteCommand().performDelete(photoKit: mock, identifiers: ["id-1", "gone"])
+        #expect(output.contains("<deletedCount>1</deletedCount>"))
+    }
+
+    @Test func readsIdentifiersFromAFile() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("ids-\(UUID())")
+        try "a/L0/001\nb/L0/001\n".write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        #expect(try IdentifierFile.read(file.path) == ["a/L0/001", "b/L0/001"])
+        #expect(try IdentifierFile.read(nil).isEmpty)
+        // Read as an empty list, this would empty the album being synced.
+        #expect(throws: (any Error).self) { try IdentifierFile.read(file.path + "-missing") }
+    }
+
     /// An asset Photos does not have is not an error, but the plugin has to be told: it may
     /// be in another library, and must then not be taken for deleted.
     @Test func deleteNamesWhatPhotosDidNotHave() async throws {

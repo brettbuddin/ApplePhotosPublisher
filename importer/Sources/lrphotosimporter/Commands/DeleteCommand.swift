@@ -12,10 +12,19 @@ struct DeleteCommand: AsyncParsableCommand {
     )
 
     @Argument(help: "Local identifiers of photos to delete")
-    var identifiers: [String]
+    var identifiers: [String] = []
+
+    @Option(name: .customLong("assets-from"), help: "File listing more local identifiers, one per line")
+    var assetsFile: String?
 
     /// Validates identifiers, ensures Photos library write access, and performs the deletion.
     mutating func run() async {
+        do {
+            identifiers += try IdentifierFile.read(assetsFile)
+        } catch {
+            print(XMLOutput.deleteError(code: "ASSETS_FILE_UNREADABLE", message: error.localizedDescription))
+            return
+        }
         guard !identifiers.isEmpty else {
             print(XMLOutput.deleteError(code: "NO_IDENTIFIERS", message: "No identifiers provided"))
             return
@@ -49,18 +58,14 @@ struct DeleteCommand: AsyncParsableCommand {
     ///   - identifiers: Local identifiers of the assets to delete.
     /// - Returns: An XML string describing the result of the deletion.
     func performDelete(photoKit: any PhotoLibrary, identifiers: [String]) async -> String {
-        // Asked before the delete, after which none of them would be found.
-        var missing: [String] = []
-        for identifier in identifiers {
-            if !(await photoKit.assetExists(identifier: identifier.uuidPrefix)) {
-                missing.append(identifier)
-            }
-        }
-
         do {
-            try await photoKit.deleteAssets(identifiers: identifiers)
-            return XMLOutput.deleteSuccess(
-                deletedCount: identifiers.count - missing.count, missing: missing)
+            // What Photos had comes from the delete itself, so the count and the list of
+            // what was missing cannot disagree. Matched on the UUID, which is all of an
+            // identifier that is sure to be the same on both sides.
+            let deleted = Set(
+                try await photoKit.deleteAssets(identifiers: identifiers).map(\.uuidPrefix))
+            let missing = identifiers.filter { !deleted.contains($0.uuidPrefix) }
+            return XMLOutput.deleteSuccess(deletedCount: deleted.count, missing: missing)
         } catch let error as PhotoKitError {
             return XMLOutput.deleteError(code: error.code, message: error.errorDescription ?? "Delete failed")
         } catch {

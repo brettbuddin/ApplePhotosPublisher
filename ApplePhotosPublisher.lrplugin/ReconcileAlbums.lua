@@ -97,6 +97,24 @@ LrTasks.startAsyncTask(function()
             return
         end
 
+        if scope == 'every album' then
+            -- Asked about the collections that have an album to change. The default
+            -- collection has none and is skipped, so alone it is nothing to ask about.
+            local withAlbums = 0
+            for _, collection in ipairs(collections) do
+                if not Albums.isDefaultCollection(collection) then
+                    withAlbums = withAlbums + 1
+                end
+            end
+            if withAlbums > 0 and LrDialogs.confirm(
+                'Reconcile ' .. counted(withAlbums, 'collection', 'collections') .. '?',
+                'No Apple Photos collection is selected, so this covers all of them. Photos you '
+                .. 'added to their albums by hand in Photos will be taken out of those albums. '
+                .. 'They stay in your library.', 'Reconcile All') ~= 'ok' then
+                return
+            end
+        end
+
         logger:info('Reconciling ' .. #collections .. ' collections (' .. scope .. ')')
 
         local failures = {}

@@ -167,9 +167,11 @@ final class PhotoKitAccessor: PhotoLibrary, @unchecked Sendable {
     // MARK: - Import
 
     /// Import a photo from a file URL
-    /// - Parameter url: The file URL of the photo to import
+    /// - Parameters:
+    ///   - url: The file URL of the photo to import
+    ///   - created: Called with the identifier once the asset exists
     /// - Returns: The local identifier of the imported asset
-    func importPhoto(from url: URL) async throws -> String {
+    func importPhoto(from url: URL, created: ((String) -> Void)?) async throws -> String {
         var localIdentifier: String?
 
         try await PHPhotoLibrary.shared().performChanges {
@@ -188,6 +190,10 @@ final class PhotoKitAccessor: PhotoLibrary, @unchecked Sendable {
                 reason: "Asset placeholder not created"
             )
         }
+
+        // The asset is in the library from here on, so the caller hears of it now and not
+        // after the wait below, during which a helper that dies would leave it unreported.
+        created?(identifier)
 
         // Verify the UUID is queryable with retries
         let maxRetries = 3
@@ -209,20 +215,25 @@ final class PhotoKitAccessor: PhotoLibrary, @unchecked Sendable {
     // MARK: - Delete
 
     /// Delete assets by their local identifiers
-    func deleteAssets(identifiers: [String]) async throws {
-        if identifiers.isEmpty { return }
+    func deleteAssets(identifiers: [String]) async throws -> [String] {
+        if identifiers.isEmpty { return [] }
 
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
+        var found: [String] = []
+        assets.enumerateObjects { asset, _, _ in
+            found.append(asset.localIdentifier)
+        }
         // An asset that is already absent is the state the caller asked for. Orphan checks
         // and shared assets make a second delete of the same identifier ordinary.
-        guard assets.count > 0 else { // swiftlint:disable:this empty_count
-            return
+        guard !found.isEmpty else {
+            return []
         }
 
         do {
             try await perform("deleting photos") {
                 PHAssetChangeRequest.deleteAssets(assets)
             }
+            return found
         } catch let error as PhotoKitError {
             throw error
         } catch {

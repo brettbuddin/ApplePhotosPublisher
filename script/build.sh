@@ -71,11 +71,12 @@ else
     log_info "Building debug binary..."
     SWIFT_BUILD_ARGS=()
 fi
-swift build "${SWIFT_BUILD_ARGS[@]}"
+# The bash 3.2 that macOS ships treats expanding an empty array as an unbound variable.
+swift build ${SWIFT_BUILD_ARGS[@]+"${SWIFT_BUILD_ARGS[@]}"}
 
 # Ask the toolchain where it put the product rather than hardcoding a path
 # that changes between Swift releases.
-BINARY_PATH="$(swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)/$BINARY_NAME"
+BINARY_PATH="$(swift build ${SWIFT_BUILD_ARGS[@]+"${SWIFT_BUILD_ARGS[@]}"} --show-bin-path)/$BINARY_NAME"
 
 if [[ ! -f "$BINARY_PATH" ]]; then
     log_error "Binary not found at $BINARY_PATH"

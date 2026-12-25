@@ -81,15 +81,22 @@ final class MockPhotoLibrary: PhotoLibrary, @unchecked Sendable {
         if let error = setFavoriteError { throw error }
     }
 
-    func importPhoto(from url: URL) async throws -> String {
+    /// Runs once the asset has been reported as created and before the import returns.
+    var afterCreated: (() -> Void)?
+
+    func importPhoto(from url: URL, created: ((String) -> Void)?) async throws -> String {
         importPhotoCalls.append(url)
         if let error = importPhotoError { throw error }
+        created?(importPhotoReturn)
+        afterCreated?()
         return importPhotoReturn
     }
 
-    func deleteAssets(identifiers: [String]) async throws {
+    func deleteAssets(identifiers: [String]) async throws -> [String] {
         deleteAssetsCalls.append(identifiers)
         if let error = deleteAssetsError { throw error }
+        // On the UUID, as ``assetExists(identifier:)`` is asked.
+        return identifiers.filter { existingAssets?.contains($0.uuidPrefix) ?? true }
     }
 
     func addAsset(identifier: String, toAlbum albumIdentifier: String) async throws {

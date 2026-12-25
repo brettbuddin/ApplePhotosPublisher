@@ -91,14 +91,20 @@ What follows from keying on the photo instead:
 - Leftovers. A superseded asset whose deletion is refused or fails is no longer named by
   anything, so its identifier goes into the catalog property `leftoverCopies`. The next publish
   that replaces an asset, or the next reconcile, deletes it along with the rest. One that a
-  collection names again, as undoing a publish can cause, is left alone. The list is read
-  again and merged inside the write that changes it, because a deletion waits on the user and
-  another publish can record copies of its own meanwhile. A recorded copy comes off the list
-  only when Photos had it to delete. The helper counts an asset Photos does not have as
-  deleted and names it in `missing`, and that says nothing about where the asset is: deleted
-  by hand, or in another library, where every recorded copy would otherwise be forgotten. So a
-  copy named there stays recorded and is asked for again. One deleted by hand stays on the
-  list for good. That is harmless: Photos does not prompt about an asset it does not have.
+  collection names again, as undoing a publish can cause, is left alone. The list is read again
+  and merged inside the write that changes it, because a deletion waits on the user and another
+  publish can record copies of its own meanwhile. A recorded copy comes off the list only when
+  Photos had it to delete. The helper counts an asset Photos does not have as deleted and names
+  it in `missing`, and that says nothing about where the asset is: deleted by hand, or in
+  another library, where every recorded copy would otherwise be forgotten. So a copy named
+  there stays recorded and is asked for again. One deleted by hand stays on the list for good.
+  That is harmless: Photos does not prompt about an asset it does not have.
+- Failed batches. The helper lists each asset in a journal file as it is imported, because its
+  results only appear once the batch is done. If it fails partway, the journaled assets are
+  deleted like superseded ones, and the next publish imports the whole batch again. The plugin
+  takes the journal away when it stops waiting for the helper. A helper still running then,
+  which happens only when the plugin has lost track of it, finds the journal gone before its
+  next photo and stops there. The photo it was on still lands, unreported.
 - Re-pointing. Every other collection publishing the photo is set to the new identifier, in one
   transaction for the whole batch, before the assets they were holding are deleted. Its edited
   flag is cleared when its album got the new asset, which the helper reports as a restored
@@ -368,11 +374,11 @@ Rename, delete, reparent and album removal each come from a single UI action, so
 each is acceptable:
 
 ```
-album  ensure --name <name> [--identifier <id>] [--folder <id>]
-album  rename --identifier <id> --name <name>
+album  ensure --name=<name> [--identifier <id>] [--folder <id>]
+album  rename --identifier <id> --name=<name>
 album  delete --identifier <id>
-album  remove --identifier <id> <assetId>...
-album  sync   --manifest <path>
+album  remove --identifier <id> --assets-from <path>
+album  sync   --identifier <id> --assets-from <path>
 folder ensure --name <name> [--identifier <id>] [--parent <id>]
 folder rename --identifier <id> --name <name>
 folder delete --identifier <id>

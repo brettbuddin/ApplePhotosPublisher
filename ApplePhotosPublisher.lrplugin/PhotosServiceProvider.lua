@@ -431,6 +431,11 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
         for _, rp in ipairs(renditionPhotos) do
             rp.rendition:uploadFailed(errorMsg)
         end
+        -- Photos the helper had imported before it failed. Their albums may be incomplete and
+        -- the next publish imports them again, so these copies are only duplicates.
+        for _, identifier in ipairs(batchResult.stranded or {}) do
+            table.insert(outcome.superseded, identifier)
+        end
     end
 
     return outcome, batchResult.album
@@ -485,7 +490,7 @@ local function deleteOldVersions(progressScope, catalog, index, superseded)
         return
     end
     LrDialogs.message('Old copies are still in Photos',
-        'The photos were published, but the copies they replaced could not be deleted. The '
+        'Some copies that are no longer needed could not be deleted. The '
         .. 'plugin will try again the next time it replaces a photo, or when you reconcile '
         .. 'albums.\n\n' .. (result.errorMessage or result.errorCode or 'Unknown error'), 'warning')
 end
@@ -782,24 +787,30 @@ end
 ---
 --- Only the album goes; its photos stay in the library unless nothing else publishes them.
 ---
---- The album goes first, because deleting a container is the one thing here that raises a
---- confirmation dialog. Doing it the other way round means a refusal arrives after the
---- photos have already been deleted, and the question Lightroom then asks about reverting
---- the collection cannot bring them back.
+--- The album goes first. Refusing its confirmation dialog then leaves everything as it was.
+--- Doing it the other way round means a refusal arrives after the photos have already been
+--- deleted, and the question Lightroom then asks about reverting the collection cannot bring
+--- them back.
+---
+--- Deleting the photos raises a dialog of its own. Photos left by a refusal or a failure
+--- there stay in Photos, and nothing records them if the collection stays deleted. They are
+--- not written down as old copies: that list spares a copy only while a collection names it,
+--- and these are still their photos' own assets, which a later sweep would delete from
+--- under a collection that Lightroom had put back.
 ---
 --- @param publishSettings table Current publish settings
 --- @param info table Lifecycle info, including remoteId
 function provider.deletePublishedCollection(publishSettings, info)
-    if not info.remoteId or info.remoteId == '' then
-        return
-    end
-
     local catalog = LrApplication.activeCatalog()
     local index = Albums.buildIndex(catalog)
 
-    requireSuccess(Importer.deleteAlbum(info.remoteId),
-        'delete the album from Apple Photos')
-    logger:info('Deleted Photos album ' .. info.remoteId)
+    -- A collection published before albums existed has photos in Photos but no album.
+    local hadAlbum = info.remoteId and info.remoteId ~= ''
+    if hadAlbum then
+        requireSuccess(Importer.deleteAlbum(info.remoteId),
+            'delete the album from Apple Photos')
+        logger:info('Deleted Photos album ' .. info.remoteId)
+    end
 
     -- Lightroom hands over the photos it published through this collection. The field is
     -- undocumented but the Flickr sample relies on it, so use it when it is there and settle
@@ -835,8 +846,17 @@ function provider.deletePublishedCollection(publishSettings, info)
 
     logger:info('Deleting ' .. #deletions.order .. ' photos with the collection, keeping '
         .. kept .. ' others publish')
-    requireSuccess(Importer.deletePhotos(deletions.order),
-        'delete the photos from Apple Photos')
+    local result = Importer.deletePhotos(deletions.order)
+    if result.status ~= Importer.STATUS_SUCCESS then
+        -- "May", because a helper that crashed or was lost track of can have deleted them.
+        -- Nothing records them once the collection is gone, so the user is told what is left
+        -- to them.
+        result.errorMessage = (hadAlbum
+                and 'The album was deleted, but its photos may still be in Photos. ' or '')
+            .. (result.errorMessage or result.errorCode or '')
+            .. '\n\nIf you keep the collection deleted, delete its photos in Photos yourself.'
+    end
+    requireSuccess(result, 'delete the photos from Apple Photos')
     tryBookkeeping('forget the deleted assets', Assets.forget, catalog, forget)
 end
 

@@ -32,15 +32,20 @@ protocol PhotoLibrary: Sendable {
     func setFavorite(_ favorite: Bool, forAsset identifier: String) async throws
 
     /// Imports a photo file into the Photos library.
-    /// - Parameter url: The file URL of the photo to import.
+    /// - Parameters:
+    ///   - url: The file URL of the photo to import.
+    ///   - created: Called with the new asset's identifier as soon as the library has it,
+    ///     which is before this returns.
     /// - Returns: The local identifier of the newly created asset.
     /// - Throws: ``PhotoKitError/importFailed(path:reason:)`` if the import fails.
-    func importPhoto(from url: URL) async throws -> String
+    func importPhoto(from url: URL, created: ((String) -> Void)?) async throws -> String
 
     /// Deletes assets from the Photos library by their local identifiers.
     /// - Parameter identifiers: The local identifiers of the assets to delete.
+    /// - Returns: The identifiers of the assets there were to delete, as the library has
+    ///   them, leaving out any already gone.
     /// - Throws: ``PhotoKitError/deleteFailed(identifiers:reason:)`` if deletion fails.
-    func deleteAssets(identifiers: [String]) async throws
+    func deleteAssets(identifiers: [String]) async throws -> [String]
 
     /// Adds an asset to an existing album.
     /// - Parameters:
