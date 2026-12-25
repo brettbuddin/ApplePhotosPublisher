@@ -103,8 +103,8 @@ What follows from keying on the photo instead:
   results only appear once the batch is done. If it fails partway, the journaled assets are
   deleted like superseded ones, and the next publish imports the whole batch again. The plugin
   takes the journal away when it stops waiting for the helper. A helper still running then,
-  which happens only when the plugin has lost track of it, finds the journal gone and imports
-  nothing more.
+  which happens only when the plugin has lost track of it, finds the journal gone before its
+  next photo and stops there. The photo it was on still lands, unreported.
 - Re-pointing. Every other collection publishing the photo is set to the new identifier, in one
   transaction for the whole batch, before the assets they were holding are deleted. Its edited
   flag is cleared when its album got the new asset, which the helper reports as a restored
