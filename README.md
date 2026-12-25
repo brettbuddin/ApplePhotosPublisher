@@ -34,7 +34,7 @@ When publishing, the plugin renders photos as full-size, full-quality sRGB JPEGs
 
 When republishing, album memberships and favorite status in Apple Photos are preserved and the old version is replaced. Changes to title, caption, keywords, GPS, date, or rating will mark a photo for republish.
 
-macOS asks before the old version is deleted. If you decline, the old version stays in Photos and is offered for deletion again the next time the plugin replaces a photo or you reconcile albums. If an album or favorite status can't be restored, the plugin tells you which one and keeps the old version for you to delete yourself.
+macOS asks before the old version is deleted. If you decline, the old version stays in Photos and is offered for deletion again the next time the plugin replaces a photo or you reconcile albums. If an album or favorite status can't be restored, the plugin tells you which one and keeps the old version for you to delete yourself. The album you are publishing to is the exception: the old version is deleted as usual, and reconciling albums puts the photo back in it.
 
 ### Albums
 

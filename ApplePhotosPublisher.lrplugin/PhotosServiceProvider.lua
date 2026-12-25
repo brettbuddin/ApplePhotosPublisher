@@ -363,7 +363,9 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
                     -- Named as the dialog names it, which sends the reader here for the
                     -- photos it had no room to list.
                     local name = rp.photo:getFormattedMetadata('fileName') or 'A photo'
-                    table.insert(outcome.incomplete, name .. ': ' .. missing)
+                    -- Marked one by one, since a batch can keep some old copies and not others.
+                    table.insert(outcome.incomplete,
+                        name .. ': ' .. missing .. (kept and ' (old copy kept)' or ''))
                     logger:error('Could not restore ' .. missing .. ' on ' .. name .. ' ('
                         .. result.localIdentifier .. ')' .. (kept and (', keeping ' .. kept) or ''))
                 end
@@ -456,8 +458,8 @@ local function reportIncomplete(outcome)
         .. 'or their favorite status:\n\n' .. table.concat(lines, '\n')
         .. '\n\nPlease set these yourself in Photos.'
     if outcome.kept > 0 then
-        message = message .. ' The old copies have been kept so you can check them. Delete them '
-            .. 'in Photos when you are done, because the plugin will not.'
+        message = message .. ' Where an old copy was kept, it is still in Photos so you can '
+            .. 'check it. Delete it there when you are done, because the plugin will not.'
     end
     LrDialogs.message('Some albums or favorites were not restored', message, 'warning')
 end

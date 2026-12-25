@@ -763,7 +763,7 @@ dialogs = {}
 attempt = publish(fresh, { moved })[1]
 assert(not attempt.failure and not library.early, 'the old copy held nothing the new one lacks')
 assert(#dialogs == 1 and dialogText:find('album "Fresh"', 1, true), dialogText)
-assert(not dialogText:find('have been kept', 1, true), dialogText)
+assert(not dialogText:find('kept', 1, true), 'nothing says a copy was kept: ' .. dialogText)
 
 -- A lost favorite does keep the old copy. The log names the photo as the dialog does, and
 -- does not say the kept copy was replaced. An album without a title still gets a name.
@@ -779,8 +779,8 @@ logLines = {}
 attempt = publish(stars, { starred })[1]
 restoreFailure = ''
 local log = table.concat(logLines, '\n')
-assert(library.was and dialogText:find('have been kept', 1, true), dialogText)
-assert(dialogText:find('album "Untitled", favorite', 1, true), dialogText)
+assert(library.was and dialogText:find('it is still in Photos', 1, true), dialogText)
+assert(dialogText:find('album "Untitled", favorite (old copy kept)', 1, true), dialogText)
 assert(log:find('on IMG_' .. starred.localIdentifier .. ' (' .. attempt.recorded
     .. '), keeping was', 1, true), log)
 assert(not log:find('replacing was', 1, true), 'a kept copy was not replaced')
