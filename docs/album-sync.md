@@ -83,7 +83,22 @@ What follows from keying on the photo instead:
   twice, where it used to import twice and delete the first copy.
 - Supersession. A publish deletes every asset the plugin held for the photo apart from the one
   it now has, taken from both the photo and its collections. A collection that had drifted onto
-  its own copy loses it here.
+  its own copy loses it here. The version just replaced is kept when its favorite status or
+  any of its albums could not be put on the new asset, since it is the only record of them, and
+  the user is told which photos and albums. The plugin does not track it after that. The album
+  being published to is the exception: the user is told, but the collection is the record of
+  that membership and reconcile restores it, so the old version is deleted as usual.
+- Leftovers. A superseded asset whose deletion is refused or fails is no longer named by
+  anything, so its identifier goes into the catalog property `leftoverCopies`. The next publish
+  that replaces an asset, or the next reconcile, deletes it along with the rest. One that a
+  collection names again, as undoing a publish can cause, is left alone. The list is read
+  again and merged inside the write that changes it, because a deletion waits on the user and
+  another publish can record copies of its own meanwhile. A recorded copy comes off the list
+  only when Photos had it to delete. The helper counts an asset Photos does not have as
+  deleted and names it in `missing`, and that says nothing about where the asset is: deleted
+  by hand, or in another library, where every recorded copy would otherwise be forgotten. So a
+  copy named there stays recorded and is asked for again. One deleted by hand stays on the
+  list for good. That is harmless: Photos does not prompt about an asset it does not have.
 - Re-pointing. Every other collection publishing the photo is set to the new identifier, in one
   transaction for the whole batch, before the assets they were holding are deleted. Its edited
   flag is cleared when its album got the new asset, which the helper reports as a restored
@@ -130,7 +145,7 @@ imports the batch and sets membership in one invocation.
 6. Write the catalog: the asset onto each photo, the new identifier out to the other
    collections, then delete the superseded assets. One transaction each, and none of them able
    to abort the publish, because stopping before the deletes leaves duplicates in Photos with
-   nothing left to remember them by.
+   nothing left to remember them by. Deletes that were refused or failed are recorded.
 
 ### Lifecycle callbacks to implement
 

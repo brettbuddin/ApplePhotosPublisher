@@ -212,7 +212,8 @@ struct ImportCommand: AsyncParsableCommand {
         }
 
         if let album {
-            await fileIntoAlbum(photoKit: photoKit, album: album.identifier, results: results)
+            let target = AlbumMembership(uuid: album.identifier, title: manifest.album?.name)
+            results = await fileIntoAlbum(photoKit: photoKit, album: target, results: results)
         }
 
         // Prefer the mirrored album for deep links so "Go to Published Photo" lands in the
@@ -230,23 +231,31 @@ struct ImportCommand: AsyncParsableCommand {
     ///
     /// Photos ignores a duplicate add rather than creating a second entry, so this check is
     /// not load-bearing; it keeps the warning noise down and the reconcile path honest.
+    ///
+    /// - Returns: The results, with this album among a photo's failed ones only if the photo
+    ///   is not in it now. Restoring the previous version's albums may have tried it already.
     private func fileIntoAlbum(
-        photoKit: any PhotoLibrary, album: String, results: [SingleImportResult]
-    ) async {
-        let present = Set(await photoKit.assetIdentifiers(inAlbum: album).map(\.uuidPrefix))
-        for result in results {
-            guard result.status == "success", let identifier = result.localIdentifier,
-                  !present.contains(identifier.uuidPrefix) else {
+        photoKit: any PhotoLibrary, album: AlbumMembership, results: [SingleImportResult]
+    ) async -> [SingleImportResult] {
+        let present = Set(await photoKit.assetIdentifiers(inAlbum: album.uuid).map(\.uuidPrefix))
+        var results = results
+        for index in results.indices {
+            guard results[index].status == "success",
+                  let identifier = results[index].localIdentifier else {
                 continue
             }
+            results[index].albumsFailed.removeAll { $0.uuid.uuidPrefix == album.uuid.uuidPrefix }
+            if present.contains(identifier.uuidPrefix) { continue }
             do {
-                try await photoKit.addAsset(identifier: identifier, toAlbum: album)
+                try await photoKit.addAsset(identifier: identifier, toAlbum: album.uuid)
             } catch {
+                results[index].albumsFailed.append(album)
                 let msg = "Warning: Failed to add \(identifier) to the album: "
                     + "\(error.localizedDescription)\n"
                 FileHandle.standardError.write(Data(msg.utf8))
             }
         }
+        return results
     }
 
     /// Imports a single photo, optionally preserving metadata from a previous version.
@@ -257,8 +266,8 @@ struct ImportCommand: AsyncParsableCommand {
     ///
     /// Otherwise, if `previousIdentifier` is provided, album memberships and favorite status
     /// are fetched from the previous asset and restored on the newly imported one. Failures
-    /// during metadata restoration are logged to stderr but do not cause the overall import
-    /// to fail.
+    /// during metadata restoration are reported on the result but do not cause the overall
+    /// import to fail.
     ///
     /// - Parameters:
     ///   - photoKit: The photo library to import into.
@@ -319,25 +328,28 @@ struct ImportCommand: AsyncParsableCommand {
         let restored = await restore(
             photoKit: photoKit, onto: newIdentifier, albums: albumsToRestore, favorite: wasFavorite)
 
-        return .success(
+        var result = SingleImportResult.success(
             path: path,
             localIdentifier: newIdentifier,
             albumsRestored: restored.albums,
             favoriteRestored: restored.favorite
         )
+        result.albumsFailed = restored.failedAlbums
+        result.favoriteFailed = wasFavorite && !restored.favorite
+        return result
     }
 
     /// Copies favorite status and album memberships onto a freshly imported asset.
     ///
     /// Best effort by design: a photo that imported successfully should not be reported as a
-    /// failure because one album could not be restored, so problems go to stderr and the
-    /// return value says what actually stuck.
+    /// failure because one album could not be restored, so the return value says what stuck
+    /// and what did not. The plugin keeps the previous version when anything is missing.
     private func restore(
         photoKit: any PhotoLibrary,
         onto identifier: String,
         albums: [AlbumMembership],
         favorite: Bool
-    ) async -> (albums: [AlbumMembership], favorite: Bool) {
+    ) async -> (albums: [AlbumMembership], failedAlbums: [AlbumMembership], favorite: Bool) {
         var favoriteRestored = false
         if favorite {
             do {
@@ -350,17 +362,19 @@ struct ImportCommand: AsyncParsableCommand {
         }
 
         var restoredAlbums: [AlbumMembership] = []
+        var failedAlbums: [AlbumMembership] = []
         for album in albums {
             do {
                 try await photoKit.addAsset(identifier: identifier, toAlbum: album.uuid)
                 restoredAlbums.append(album)
             } catch {
+                failedAlbums.append(album)
                 let name = album.title ?? album.uuid
                 let msg = "Warning: Failed to restore album \(name): \(error.localizedDescription)\n"
                 FileHandle.standardError.write(Data(msg.utf8))
             }
         }
 
-        return (restoredAlbums, favoriteRestored)
+        return (restoredAlbums, failedAlbums, favoriteRestored)
     }
 }

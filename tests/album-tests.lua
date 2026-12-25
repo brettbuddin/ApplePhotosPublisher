@@ -19,6 +19,7 @@ package.loaded.PluginModuleLoader = function(name)
     return assert(stubs[name] or loaded[name], name)
 end
 
+function import(name) return assert(({ LrTasks = { pcall = pcall } })[name], name) end
 _PLUGIN = { id = 'org.buddin.lrphotossync' }
 
 local importerCalls = {}
@@ -51,6 +52,7 @@ end
 
 local Assets = dofile('ApplePhotosPublisher.lrplugin/lib/Assets.lua')
 loaded['lib/Assets'] = Assets
+loaded['lib/Leftovers'] = dofile('ApplePhotosPublisher.lrplugin/lib/Leftovers.lua')
 local Albums = dofile('ApplePhotosPublisher.lrplugin/lib/Albums.lua')
 
 -- Stand-ins for the SDK objects, duck-typed to the calls these modules make.
@@ -105,6 +107,8 @@ local function newCatalog(collections)
     function catalog:getPublishServices()
         return { { getChildCollections = function() return collections end } }
     end
+    function catalog:getPropertyForPlugin(_, key) return self[key] end
+    function catalog:setPropertyForPlugin(_, key, value) self[key] = value end
     function catalog:withWriteAccessDo(name, fn)
         self.publicWrites = self.publicWrites + 1
         table.insert(self.writes, name)

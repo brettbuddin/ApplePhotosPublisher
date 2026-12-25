@@ -75,12 +75,13 @@ local function parseAlbum(root)
     }
 end
 
---- Parse album restoration data from a parent node
---- @param parentNode xmlDomInstance The node containing an optional 'albumsRestored' child
+--- Parse a list of albums from a parent node
+--- @param parentNode xmlDomInstance The node containing the optional list
+--- @param name string The list's element name, 'albumsRestored' or 'albumsFailed'
 --- @return table Array of {identifier, title} tables
-local function parseAlbumsRestored(parentNode)
+local function parseAlbums(parentNode, name)
     local albums = {}
-    local albumsNode = findChild(parentNode, 'albumsRestored')
+    local albumsNode = findChild(parentNode, name)
     if albumsNode then
         local count = albumsNode:childCount() or 0
         for i = 1, count do
@@ -131,7 +132,10 @@ function M.parseBatchImportResult(xml)
                     if singleResult.status == 'success' then
                         singleResult.localIdentifier = getChildText(resultNode, 'localIdentifier')
                         singleResult.url = getChildText(resultNode, 'url')
-                        singleResult.albumsRestored = parseAlbumsRestored(resultNode)
+                        singleResult.albumsRestored = parseAlbums(resultNode, 'albumsRestored')
+                        singleResult.albumsFailed = parseAlbums(resultNode, 'albumsFailed')
+                        singleResult.favoriteFailed =
+                            getChildText(resultNode, 'favoriteFailed') == 'true'
                         singleResult.reused = getChildText(resultNode, 'reused') == 'true'
                     else
                         singleResult.errorCode = getChildText(resultNode, 'errorCode')
@@ -169,6 +173,17 @@ function M.parseDeleteResult(xml)
     if result.status == 'success' then
         local countStr = getChildText(root, 'deletedCount')
         result.deletedCount = tonumber(countStr) or 0
+        -- The identifiers Photos did not have, which it counts as deleted all the same.
+        result.missing = {}
+        local missingNode = findChild(root, 'missing')
+        if missingNode then
+            for i = 1, missingNode:childCount() or 0 do
+                local node = missingNode:childAtIndex(i)
+                if node and node:type() == 'element' and node:name() == 'identifier' then
+                    table.insert(result.missing, node:text())
+                end
+            end
+        end
     else
         result.errorCode = getChildText(root, 'errorCode')
         result.errorMessage = getChildText(root, 'errorMessage')

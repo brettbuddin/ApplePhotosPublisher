@@ -23,6 +23,7 @@ local LrTasks = import 'LrTasks'
 local pluginLoad = require 'PluginModuleLoader'
 local Albums = pluginLoad 'lib/Albums'
 local Importer = pluginLoad 'lib/Importer'
+local Leftovers = pluginLoad 'lib/Leftovers'
 local logger = pluginLoad 'lib/Logger'
 
 --- Every collection this plugin publishes, across all of its services.
@@ -101,6 +102,8 @@ LrTasks.startAsyncTask(function()
         local failures = {}
         local reconciled, skipped, repointed, deleted = 0, 0, 0, 0
         local recreated = 0
+        -- Set by a failure that asking Photos to delete anything more would only repeat.
+        local deletionsOff = false
         -- Shared by every collection, so Photos is asked which library it is on only once.
         local run = {}
         for _, collection in ipairs(collections) do
@@ -126,12 +129,31 @@ LrTasks.startAsyncTask(function()
                     -- Access is missing for all of them, or Photos is on another library
                     -- for all of them, so stop rather than repeat the same failure once per
                     -- collection.
+                    deletionsOff = true
                     break
                 end
+                -- Only a failed deletion of old copies leaves copies remaining. They are
+                -- recorded now and were asked about a moment ago.
+                deletionsOff = deletionsOff or (result.remaining or 0) > 0
             end
         end
 
-        if reconciled == 0 and skipped > 0 and #failures == 0 then
+        -- Old copies an earlier publish could not delete. Not after a deletion in this run
+        -- was refused or failed, which was this same question a moment ago, nor when Photos
+        -- cannot be changed or is on another library. Any other failure is no reason to
+        -- leave them.
+        local remaining = 0
+        if not deletionsOff and #Leftovers.list(catalog) > 0 then
+            local result = Leftovers.delete(catalog, Albums.buildIndex(catalog), {})
+            deleted = deleted + (result.deletedCount or 0)
+            remaining = result.remaining
+            if remaining > 0 and not Importer.isUserCancelled(result) then
+                table.insert(failures, 'Old copies: '
+                    .. (result.errorMessage or result.errorCode or 'Unknown error'))
+            end
+        end
+
+        if reconciled == 0 and skipped > 0 and #failures == 0 and deleted + remaining == 0 then
             LrDialogs.message('Nothing to reconcile',
                 'The Apple Photos collection has no album of its own, so there is nothing to '
                 .. 'bring back in line. Select an album you added instead.', 'info')
@@ -152,6 +174,12 @@ LrTasks.startAsyncTask(function()
         if deleted > 0 then
             summary = summary .. '\n\nDeleted ' .. counted(deleted, 'copy', 'copies')
                 .. ' nothing publishes any more.'
+        end
+
+        if remaining > 0 then
+            summary = summary .. '\n\n' .. counted(remaining, 'old copy is', 'old copies are')
+                .. ' still in Photos. Reconcile again to delete '
+                .. (remaining == 1 and 'it.' or 'them.')
         end
 
         if #failures == 0 then
