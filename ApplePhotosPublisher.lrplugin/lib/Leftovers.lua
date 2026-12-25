@@ -127,7 +127,16 @@ function M.delete(catalog, index, superseded)
 
     logger:info('Deleting ' .. #deletions .. ' old copies, '
         .. #superseded .. ' of them just replaced')
-    local result = Importer.deletePhotos(deletions)
+    -- A launch that raises says nothing about what was deleted, so the copies are written
+    -- down like any that were not before the error goes on. LrTasks.pcall because launching
+    -- the helper yields.
+    local ok, result = LrTasks.pcall(Importer.deletePhotos, deletions)
+    if not ok then
+        logger:error('Keeping a note of ' .. #deletions .. ' old copies, since deleting them '
+            .. 'raised: ' .. tostring(result))
+        update(catalog, {}, deletions)
+        error(result, 0)
+    end
     if result.status == Importer.STATUS_SUCCESS then
         logger:info('Deleted ' .. result.deletedCount .. ' old copies')
         result.remaining = 0

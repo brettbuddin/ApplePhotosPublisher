@@ -974,6 +974,28 @@ do
 end
 print('PASS: helper files are not shared between tasks or left behind')
 
+-- A launch that raises hands nothing back, so what is known has to be kept another way: the
+-- photos a batch had imported go in the log, and copies being deleted are written down.
+do
+    local Importer, Leftovers = modulesByPath['lib/Importer'], modulesByPath['lib/Leftovers']
+    library = {}
+    newCatalog({})
+    launchError, logLines = 'the task was cancelled', {}
+    local ok = pcall(Importer.importPhotos, { { id = '1', path = '/tmp/IMG_0001.jpg' } }, nil)
+    assert(not ok and library['imported-' .. imported])
+    assert(table.concat(logLines, '\n'):find('had imported imported-' .. imported .. ', which are left in Photos',
+        1, true), table.concat(logLines, '\n'))
+
+    library.old1 = true
+    local raised
+    ok, raised = pcall(Leftovers.delete, catalog, modulesByPath['lib/Albums'].buildIndex(catalog),
+        { 'old1' })
+    launchError = nil
+    assert(not ok and raised == 'the task was cancelled', tostring(raised))
+    assert(catalog.leftoverCopies == 'old1', tostring(catalog.leftoverCopies))
+end
+print('PASS: a launch that raises still leaves a record')
+
 -- The question before reconciling everything is about the collections that have an album.
 -- The built-in one has none, so it is not counted, and alone it is nothing to ask about.
 do

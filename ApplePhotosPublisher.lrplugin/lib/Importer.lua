@@ -325,9 +325,14 @@ function M.importPhotos(photos, album)
         { 'import', '--manifest', manifestPath, '--journal', journalPath })
     LrFileUtils.delete(manifestPath)
     -- Read once, here. Taking it away is also what tells a helper the launcher lost track
-    -- of, and which is still running, to import nothing more.
+    -- of, and which is still running, to stop after the photo it is on.
     local journal = takeJournal(journalPath)
     if not ok then
+        -- Nobody is handed these now, so the log is the only record of them.
+        if #journal > 0 then
+            logger:error('Launching the helper raised after it had imported '
+                .. table.concat(journal, ' ') .. ', which are left in Photos')
+        end
         error(launchStatus, 0)
     end
     if diagnostics and diagnostics ~= '' then
