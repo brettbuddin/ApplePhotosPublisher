@@ -847,10 +847,14 @@ function provider.deletePublishedCollection(publishSettings, info)
     logger:info('Deleting ' .. #deletions.order .. ' photos with the collection, keeping '
         .. kept .. ' others publish')
     local result = Importer.deletePhotos(deletions.order)
-    if result.status ~= Importer.STATUS_SUCCESS and hadAlbum then
+    if result.status ~= Importer.STATUS_SUCCESS then
         -- "May", because a helper that crashed or was lost track of can have deleted them.
-        result.errorMessage = 'The album was deleted, but its photos may still be in Photos. '
+        -- Nothing records them once the collection is gone, so the user is told what is left
+        -- to them.
+        result.errorMessage = (hadAlbum
+                and 'The album was deleted, but its photos may still be in Photos. ' or '')
             .. (result.errorMessage or result.errorCode or '')
+            .. '\n\nIf you keep the collection deleted, delete its photos in Photos yourself.'
     end
     requireSuccess(result, 'delete the photos from Apple Photos')
     tryBookkeeping('forget the deleted assets', Assets.forget, catalog, forget)
