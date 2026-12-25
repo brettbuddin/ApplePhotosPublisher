@@ -783,6 +783,7 @@ local fine, failure = pcall(provider.deletePublishedCollection, {},
     { publishedCollection = newStyle, remoteId = 'new-album', photoIds = { 'late' } })
 deleteFailure = nil
 assert(not fine and failure:find('The album was deleted, but its photos may still be in Photos', 1, true))
+assert(failure:find('delete its photos in Photos yourself', 1, true), failure)
 -- Those photos are not written down as old copies. They are still their photos' own assets,
 -- and that list would not spare them once Lightroom had put the collection back.
 assert(catalog.leftoverCopies == nil, tostring(catalog.leftoverCopies))
@@ -794,9 +795,12 @@ local returnedRow = newPublishedPhoto(returned, 'rowcopy')
 local back = newCollection('Back', { returnedRow }, 'back-album')
 newCatalog({ back }, { back })
 deleteFailure = 'USER_CANCELLED'
-pcall(provider.deletePublishedCollection, {},
+fine, failure = pcall(provider.deletePublishedCollection, {},
     { publishedCollection = back, remoteId = 'back-album', photoIds = { 'rowcopy' } })
 deleteFailure = nil
+-- It has to be the photo deletion that was refused, with both copies still there.
+assert(not fine and failure:find('may still be in Photos', 1, true), tostring(failure))
+assert(library.photocopy and library.rowcopy and catalog.leftoverCopies == nil)
 dofile(ROOT .. 'ReconcileAlbums.lua')
 assert(library.photocopy and not library.rowcopy, 'only the copy nothing names goes')
 assert(Assets.identifier(returned) == 'photocopy' and returnedRow.remoteId == 'photocopy')
