@@ -101,7 +101,10 @@ What follows from keying on the photo instead:
   list for good. That is harmless: Photos does not prompt about an asset it does not have.
 - Failed batches. The helper lists each asset in a journal file as it is imported, because its
   results only appear once the batch is done. If it fails partway, the journaled assets are
-  deleted like superseded ones, and the next publish imports the whole batch again.
+  deleted like superseded ones, and the next publish imports the whole batch again. The plugin
+  takes the journal away when it stops waiting for the helper. A helper still running then,
+  which happens only when the plugin has lost track of it, finds the journal gone and imports
+  nothing more.
 - Re-pointing. Every other collection publishing the photo is set to the new identifier, in one
   transaction for the whole batch, before the assets they were holding are deleted. Its edited
   flag is cleared when its album got the new asset, which the helper reports as a restored

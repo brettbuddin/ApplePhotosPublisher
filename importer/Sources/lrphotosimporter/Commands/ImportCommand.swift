@@ -207,6 +207,13 @@ struct ImportCommand: AsyncParsableCommand {
         // Process each photo
         var results: [SingleImportResult] = []
         for photo in manifest.photos {
+            // A photo imported after the plugin has stopped waiting is a copy nobody will
+            // hear about, so the rest of the batch is left alone.
+            if journal?.isAbandoned == true {
+                return XMLOutput.batchImportError(
+                    code: "BATCH_ABANDONED",
+                    message: "The plugin stopped waiting for this batch, so the rest of it was not imported")
+            }
             var result = await importSinglePhoto(
                 photoKit: photoKit,
                 path: photo.path,

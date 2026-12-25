@@ -21,6 +21,7 @@ enum IdentifierFile {
 /// Results are only printed once the whole batch is done, so without this a helper that dies
 /// partway leaves photos in the library that the plugin never hears about.
 struct ImportJournal {
+    private let path: String
     private let handle: FileHandle
 
     /// Creates the journal, or returns `nil` if the file cannot be written.
@@ -33,7 +34,15 @@ struct ImportJournal {
             Self.warn("Could not create the import journal at \(path)")
             return nil
         }
+        self.path = path
         self.handle = handle
+    }
+
+    /// Whether the plugin has taken the journal away, which it does when it stops waiting
+    /// for the batch. It normally does that after the helper has exited, but it can lose
+    /// track of a helper that is still running.
+    var isAbandoned: Bool {
+        !FileManager.default.fileExists(atPath: path)
     }
 
     /// Adds an asset that is now in the library.

@@ -179,6 +179,32 @@ struct ImportTests {
         #expect(journaled == ["new-id/L0/001"])
     }
 
+    /// The plugin takes the journal away when it stops waiting for a batch, which it can do
+    /// while the helper is still running. Whatever the helper imported after that would be a
+    /// copy nobody hears about.
+    @Test func stopsImportingOnceThePluginHasTakenTheJournal() async throws {
+        let directory = FileManager.default.temporaryDirectory
+        let tmp = directory.appendingPathComponent("test-\(UUID()).jpg")
+        let log = directory.appendingPathComponent("journal-\(UUID())")
+        try Data([0xFF, 0xD8]).write(to: tmp)
+        defer {
+            try? FileManager.default.removeItem(at: tmp)
+            try? FileManager.default.removeItem(at: log)
+        }
+
+        let mock = MockPhotoLibrary()
+        mock.afterCreated = { try? FileManager.default.removeItem(at: log) }
+        let manifest = Manifest(album: nil, photos: [
+            ManifestPhoto(id: "1", path: tmp.path),
+            ManifestPhoto(id: "2", path: tmp.path),
+            ManifestPhoto(id: "3", path: tmp.path)
+        ])
+        let xml = await ImportCommand().executeBatchImport(
+            photoKit: mock, manifest: manifest, journal: ImportJournal(path: log.path))
+        #expect(mock.importPhotoCalls.count == 1)
+        #expect(xml.contains("BATCH_ABANDONED"))
+    }
+
     /// A journal that cannot be made does not stop the import.
     @Test func importsWithoutAJournalThatCannotBeMade() async throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test-\(UUID()).jpg")
