@@ -967,3 +967,22 @@ do
     end
 end
 print('PASS: helper files are not shared between tasks or left behind')
+
+-- The question before reconciling everything is about the collections that have an album.
+-- The built-in one has none, so it is not counted, and alone it is nothing to ask about.
+do
+    local builtIn = newCollection('Apple Photos', {})
+    function builtIn:getCollectionInfoSummary() return { isDefaultCollection = true } end
+    library = { own = true }
+    newCatalog({ builtIn, newCollection('Own', { newPublishedPhoto(newPhoto('own'), 'own') }, 'own-album') })
+    dialogs = {}
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogs[1] == 'Reconcile 1 collection?' and dialogs[2] == 'Albums reconciled',
+        table.concat(dialogs, ' | '))
+
+    newCatalog({ builtIn })
+    dialogs = {}
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(#dialogs == 1 and dialogs[1] == 'Nothing to reconcile', table.concat(dialogs, ' | '))
+end
+print('PASS: reconciling everything asks only about collections with an album')
