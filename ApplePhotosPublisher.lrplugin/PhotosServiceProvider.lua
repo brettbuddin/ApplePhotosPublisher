@@ -367,7 +367,8 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
                     table.insert(outcome.incomplete,
                         name .. ': ' .. missing .. (kept and ' (old copy kept)' or ''))
                     logger:error('Could not restore ' .. missing .. ' on ' .. name .. ' ('
-                        .. result.localIdentifier .. ')' .. (kept and (', keeping ' .. kept) or ''))
+                        .. result.localIdentifier .. ')'
+                        .. (kept and (', old copy kept: ' .. kept) or ''))
                 end
 
                 -- The other collections publishing this photo are told about the asset

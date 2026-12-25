@@ -773,7 +773,7 @@ local log = table.concat(logLines, '\n')
 assert(library.was and dialogText:find('it is still in Photos', 1, true), dialogText)
 assert(dialogText:find('album "Untitled", favorite (old copy kept)', 1, true), dialogText)
 assert(log:find('on IMG_' .. starred.localIdentifier .. ' (' .. attempt.recorded
-    .. '), keeping was', 1, true), log)
+    .. '), old copy kept: was', 1, true), log)
 assert(not log:find('replacing was', 1, true), 'a kept copy was not replaced')
 print('PASS: an old copy is kept only for what it alone records')
 
