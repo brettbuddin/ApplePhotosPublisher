@@ -92,39 +92,63 @@ local function update(catalog, gone, failed)
     end
 end
 
---- Whether Photos looks like the library the plugin publishes to.
+--- Whether Photos has at least half of a sample of these assets.
+---
+--- Only a plain yes counts. With nothing to look for, or a helper that could not be run,
+--- nothing has been learned about the library.
+---
+--- @param identifiers table Array of Apple Photos local identifiers
+--- @return boolean
+local function photosHolds(identifiers)
+    if #identifiers == 0 then
+        return false
+    end
+    -- Identifiers are random, so the first of them in order are as fair a sample as any, and
+    -- the same sample each time.
+    local sample = {}
+    for _, identifier in ipairs(identifiers) do
+        table.insert(sample, identifier)
+    end
+    table.sort(sample)
+    for i = #sample, WITNESS_PHOTOS + 1, -1 do
+        sample[i] = nil
+    end
+    return Importer.recognizeLibrary(sample).status == Importer.STATUS_SUCCESS
+end
+
+--- Whether Photos is known to be the library these copies are in.
 ---
 --- The helper counts a copy Photos does not have as deleted. That is right when the user
 --- deleted it and wrong when Photos is on another library, where every recorded copy would be
---- forgotten while it sits in the real one. Photos holding too few of the assets the
---- collections name is how another library shows up.
+--- forgotten while it sits in the real one.
+---
+--- Photos holding the assets the collections name says it is the right library. Failing that,
+--- so does its holding the copies themselves, since an identifier only means something in the
+--- library that issued it. That keeps a catalog Photos has mostly been emptied of from
+--- stranding copies that are plainly there.
 ---
 --- @param index table An index from `Albums.buildIndex`
+--- @param copies table Array of the recorded identifiers about to be deleted
 --- @return boolean
-local function libraryIsRecognized(index)
+local function libraryIsRecognized(index, copies)
     local witnesses = {}
     for identifier in pairs(index.byAsset) do
         table.insert(witnesses, identifier)
     end
-    -- Identifiers are random, so the first of them in order are as fair a sample as any, and
-    -- the same sample each time.
-    table.sort(witnesses)
-    for i = #witnesses, WITNESS_PHOTOS + 1, -1 do
-        witnesses[i] = nil
-    end
-    return not Importer.isLibraryUnrecognized(Importer.recognizeLibrary(witnesses))
+    return photosHolds(witnesses) or photosHolds(copies)
 end
 
 --- Delete replaced copies, along with any left over from before.
 ---
 --- One helper call for all of them, so there is one confirmation dialog. A leftover that a
 --- collection names again, as undoing a publish can cause, is not deleted. Nor is any of them
---- while Photos does not look like the library they are in: they stay recorded for when it is.
+--- unless Photos is known to be the library they are in: they stay recorded for when it is.
 ---
 --- @param catalog LrCatalog The active catalog
 --- @param index table An index from `Albums.buildIndex`
 --- @param superseded table Array of identifiers that have just been replaced
---- @return table Result from the helper, with `remaining`, how many copies are left to delete
+--- @return table Result from the helper, with `remaining`, how many copies it was asked to
+---   delete and did not, and `held`, how many recorded copies it was not asked about
 function M.delete(catalog, index, superseded)
     local recorded = M.list(catalog)
     local deletions, waiting, seen = {}, {}, {}
@@ -142,9 +166,11 @@ function M.delete(catalog, index, superseded)
         end
     end
 
-    if #waiting > 0 and not libraryIsRecognized(index) then
+    local held = 0
+    if #waiting > 0 and not libraryIsRecognized(index, waiting) then
         logger:error('Leaving ' .. #waiting .. ' recorded copies alone, since Photos does not '
             .. 'look like the library they are in')
+        held = #waiting
         waiting = {}
     end
     for _, identifier in ipairs(waiting) do
@@ -152,7 +178,7 @@ function M.delete(catalog, index, superseded)
     end
 
     if #deletions == 0 then
-        return { status = Importer.STATUS_SUCCESS, deletedCount = 0, remaining = 0 }
+        return { status = Importer.STATUS_SUCCESS, deletedCount = 0, remaining = 0, held = held }
     end
 
     logger:info('Deleting ' .. #deletions .. ' old copies, '
@@ -174,6 +200,7 @@ function M.delete(catalog, index, superseded)
         result.remaining = #deletions
         update(catalog, {}, deletions)
     end
+    result.held = held
     return result
 end
 

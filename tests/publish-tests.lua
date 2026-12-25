@@ -80,6 +80,7 @@ local imported = 0
 local restoreFailure = '' -- extra XML on each imported photo's result
 local deleteFailure -- error code deletions fail with
 local duringDelete -- what else happens while a deletion waits on Photos and the user
+local recognizeFailure -- error code the library check fails with, as when the helper crashes
 local logLines = {}
 
 local function childText(node, name)
@@ -158,6 +159,9 @@ modulesByPath['lib/Shell'] = {
         elseif arguments[1] == 'delete' then
             for i = 2, #arguments do library[arguments[i]] = nil end
             xml = '<deleteResult><status>success</status></deleteResult>'
+        elseif arguments[1] == 'recognize' and recognizeFailure then
+            xml = '<collectionResult><status>error</status><errorCode>' .. recognizeFailure
+                .. '</errorCode></collectionResult>'
         elseif arguments[1] == 'recognize' then
             -- As the helper does: at least half of the photos named have to be in Photos.
             local found = 0
@@ -662,17 +666,47 @@ newCatalog({ settled })
 catalog.leftoverCopies = 'stray'
 library = {}
 local swept = Leftovers.delete(catalog, Albums.buildIndex(catalog), {})
-assert(swept.status == 'success' and swept.remaining == 0)
-assert(#commands == 1 and commands[1] == 'recognize here there', 'nothing was asked to go')
+assert(swept.status == 'success' and swept.remaining == 0 and swept.held == 1)
+-- Photos is asked about the photos the collections name, then about the copy itself.
+assert(table.concat(commands, ' | ') == 'recognize here there | recognize stray',
+    'nothing was asked to go')
 assert(catalog.leftoverCopies == 'stray', 'still recorded for when Photos is switched back')
 hereRow.edited = true
 publish(settled, { here })
 assert(catalog.leftoverCopies == 'stray', 'a publish there does not forget it either')
 
+-- Only a plain yes lets them go. A check that could not be run has not said yes.
+library = { here = true, there = true }
+recognizeFailure, commands = 'HELPER_CRASHED', {}
+assert(Leftovers.delete(catalog, Albums.buildIndex(catalog), {}).held == 1)
+assert(catalog.leftoverCopies == 'stray' and not table.concat(commands, ' | '):find('delete'))
+recognizeFailure = nil
+
+-- Nor has a catalog that names no assets, which gives nothing to look for.
+library = {}
+newCatalog({ newCollection('Bare', {}, 'bare-album') })
+catalog.leftoverCopies = 'stray'
+assert(Leftovers.delete(catalog, Albums.buildIndex(catalog), {}).held == 1)
+assert(catalog.leftoverCopies == 'stray' and commands[1] == 'recognize stray' and #commands == 1)
+
+-- Reconcile says so, since nothing else would.
+dofile(ROOT .. 'ReconcileAlbums.lua')
+assert(dialogs[#dialogs] == 'Albums reconciled')
+assert(dialogText:find('1 old copy was left alone', 1, true), dialogText)
+
 -- Back on the library they are in, a copy the user deleted themselves has gone.
+newCatalog({ settled })
+catalog.leftoverCopies = 'stray'
 library = { here = true, there = true }
 Leftovers.delete(catalog, Albums.buildIndex(catalog), {})
 assert(catalog.leftoverCopies == nil)
+
+-- A copy that is plainly there goes too, however little of the catalog Photos still has.
+catalog.leftoverCopies = 'stray'
+library = { stray = true }
+assert(Leftovers.delete(catalog, Albums.buildIndex(catalog), {}).held == 0)
+assert(not library.stray and catalog.leftoverCopies == nil)
+library = { here = true, there = true }
 print('PASS: copies are not forgotten while Photos is on another library')
 
 -- Deleting waits on Photos and on the user, and another publish can record a copy of its own

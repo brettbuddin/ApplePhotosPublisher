@@ -94,8 +94,9 @@ What follows from keying on the photo instead:
   collection names again, as undoing a publish can cause, is left alone. The list is read
   again and merged inside the write that changes it, because a deletion waits on the user and
   another publish can record copies of its own meanwhile. The helper counts an asset Photos
-  does not have as deleted, so recorded copies are only offered once Photos passes the library
-  check described under Self-healing. On another library they would all be forgotten.
+  does not have as deleted, so recorded copies are only offered once Photos is known to be the
+  library they are in, as described under Self-healing. On another library they would all be
+  forgotten.
 - Re-pointing. Every other collection publishing the photo is set to the new identifier, in one
   transaction for the whole batch, before the assets they were holding are deleted. Its edited
   flag is cleared when its album got the new asset, which the helper reports as a restored
@@ -434,9 +435,12 @@ A run with no album to make again never asks. Publishing does not make this chec
 makes a missing album again, as described above.
 
 Old copies recorded as left to delete get the same test before they are offered, by a publish
-as well as by reconcile, against up to 100 of the assets the collections name. A failure there
-is not reported: the copies stay recorded and nothing is deleted for them until Photos is back
-on the library they are in.
+as well as by reconcile, against up to 100 of the assets the collections name. When that
+fails, the copies themselves get it: an identifier only means something in the library that
+issued it, so Photos holding half of them is proof enough, and a catalog Photos has mostly
+been emptied of does not strand copies that are plainly there. Only a plain yes counts. With
+nothing to look for, or a helper that could not be run, the copies stay recorded and nothing
+is deleted for them. A publish says nothing about that. Reconcile says how many it left alone.
 
 Reconcile is the repair for identifiers as well as membership. It sets the album to the assets
 its photos have, points every collection that drifted at the asset its photo holds, adopts a
