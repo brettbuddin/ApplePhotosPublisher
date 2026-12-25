@@ -787,10 +787,15 @@ end
 ---
 --- Only the album goes; its photos stay in the library unless nothing else publishes them.
 ---
---- The album goes first, because deleting a container is the one thing here that raises a
---- confirmation dialog. Doing it the other way round means a refusal arrives after the
---- photos have already been deleted, and the question Lightroom then asks about reverting
---- the collection cannot bring them back.
+--- The album goes first. Refusing its confirmation dialog then leaves everything as it was.
+--- Doing it the other way round means a refusal arrives after the photos have already been
+--- deleted, and the question Lightroom then asks about reverting the collection cannot bring
+--- them back.
+---
+--- Deleting the photos raises a dialog of its own. Photos left by a refusal or a failure
+--- there are written down as old copies, since nothing in the catalog would name them again
+--- once the collection is gone. Should the user have Lightroom put the collection back, it
+--- names them again and they are left alone.
 ---
 --- @param publishSettings table Current publish settings
 --- @param info table Lifecycle info, including remoteId
@@ -840,10 +845,14 @@ function provider.deletePublishedCollection(publishSettings, info)
 
     logger:info('Deleting ' .. #deletions.order .. ' photos with the collection, keeping '
         .. kept .. ' others publish')
-    local result = Importer.deletePhotos(deletions.order)
-    if result.status ~= Importer.STATUS_SUCCESS and hadAlbum then
-        result.errorMessage = 'The album was deleted, but its photos are still in Photos. '
+    local result = Leftovers.delete(catalog, index, deletions.order)
+    if result.status ~= Importer.STATUS_SUCCESS then
+        -- "May", because a helper that crashed or was lost track of can have deleted them.
+        result.errorMessage = (hadAlbum
+                and 'The album was deleted, but its photos may still be in Photos. ' or '')
             .. (result.errorMessage or result.errorCode or '')
+            .. '\n\nIf you keep the collection deleted, the plugin offers to delete them again '
+            .. 'the next time it replaces a photo or you reconcile albums.'
     end
     requireSuccess(result, 'delete the photos from Apple Photos')
     tryBookkeeping('forget the deleted assets', Assets.forget, catalog, forget)

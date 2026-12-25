@@ -46,7 +46,7 @@ Renaming a collection renames its album. Deleting one deletes the album but keep
 
 A photo added to a second collection keeps the asset it already has rather than being imported again, so both albums show the same photo and neither collection is left pointing at a replaced version.
 
-Album deletion goes through the same macOS confirmation dialog as photo deletion, so deleting a collection asks before changing anything in Photos. Declining it leaves the album in place, and Lightroom offers to undo the change. If its photos have to be deleted too, macOS asks about those separately, after the album is gone.
+Album deletion goes through the same macOS confirmation dialog as photo deletion, so deleting a collection asks before changing anything in Photos. Declining it leaves the album in place, and Lightroom offers to undo the change. If its photos have to be deleted too, macOS asks about those separately, after the album is gone. Photos you decline to delete then are offered again the next time the plugin replaces a photo or you reconcile albums, unless you have Lightroom undo the change.
 
 ### Reconciling Albums
 

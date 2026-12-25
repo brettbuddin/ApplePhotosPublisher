@@ -782,12 +782,23 @@ deleteFailure = 'USER_CANCELLED'
 local fine, failure = pcall(provider.deletePublishedCollection, {},
     { publishedCollection = newStyle, remoteId = 'new-album', photoIds = { 'late' } })
 deleteFailure = nil
-assert(not fine and failure:find('The album was deleted, but its photos are still in Photos', 1, true))
+assert(not fine and failure:find('The album was deleted, but its photos may still be in Photos', 1, true))
+assert(failure:find('offers to delete them again', 1, true), failure)
+
+-- With the collection gone nothing names those photos, so they are written down and go with
+-- the next deletion. Put back by Lightroom, the collection names them and they stay.
+assert(catalog.leftoverCopies == 'late', tostring(catalog.leftoverCopies))
+local Leftovers, Albums = modulesByPath['lib/Leftovers'], modulesByPath['lib/Albums']
+Leftovers.delete(catalog, Albums.buildIndex(catalog), {})
+assert(library.late and catalog.leftoverCopies == 'late', 'still published by the collection')
+newCatalog({})
+catalog.leftoverCopies = 'late'
+Leftovers.delete(catalog, Albums.buildIndex(catalog), {})
+assert(not library.late and catalog.leftoverCopies == nil)
 print('PASS: deleting a collection handles a missing album and a refused deletion')
 
 -- Photos not having a recorded copy says nothing about where the copy is, so it stays
 -- recorded. On another library that is every one of them.
-local Leftovers, Albums = modulesByPath['lib/Leftovers'], modulesByPath['lib/Albums']
 local here, there = newPhoto('here'), newPhoto('there')
 local hereRow = newPublishedPhoto(here, 'here')
 local settled = newCollection('Settled', { hereRow, newPublishedPhoto(there, 'there') },

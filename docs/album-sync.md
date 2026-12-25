@@ -91,14 +91,16 @@ What follows from keying on the photo instead:
 - Leftovers. A superseded asset whose deletion is refused or fails is no longer named by
   anything, so its identifier goes into the catalog property `leftoverCopies`. The next publish
   that replaces an asset, or the next reconcile, deletes it along with the rest. One that a
-  collection names again, as undoing a publish can cause, is left alone. The list is read
-  again and merged inside the write that changes it, because a deletion waits on the user and
-  another publish can record copies of its own meanwhile. A recorded copy comes off the list
-  only when Photos had it to delete. The helper counts an asset Photos does not have as
-  deleted and names it in `missing`, and that says nothing about where the asset is: deleted
-  by hand, or in another library, where every recorded copy would otherwise be forgotten. So a
-  copy named there stays recorded and is asked for again. One deleted by hand stays on the
-  list for good. That is harmless: Photos does not prompt about an asset it does not have.
+  collection names again, as undoing a publish can cause, is left alone. The photos of a
+  deleted collection are recorded the same way when their deletion is refused or fails, since
+  nothing names them once the collection is gone. The list is read again and merged inside the
+  write that changes it, because a deletion waits on the user and another publish can record
+  copies of its own meanwhile. A recorded copy comes off the list only when Photos had it to
+  delete. The helper counts an asset Photos does not have as deleted and names it in `missing`,
+  and that says nothing about where the asset is: deleted by hand, or in another library, where
+  every recorded copy would otherwise be forgotten. So a copy named there stays recorded and is
+  asked for again. One deleted by hand stays on the list for good. That is harmless: Photos
+  does not prompt about an asset it does not have.
 - Failed batches. The helper lists each asset in a journal file as it is imported, because its
   results only appear once the batch is done. If it fails partway, the journaled assets are
   deleted like superseded ones, and the next publish imports the whole batch again. The plugin
