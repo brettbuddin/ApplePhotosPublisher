@@ -90,6 +90,15 @@ Reopen Lightroom and publish a photo through Apple Photos Publisher to trigger a
 
 Older versions ran the importer directly under Lightroom. Any existing Lightroom Photos permission is separate from the helper's permission; the updated plugin may ask for access again.
 
+The permission belongs to the helper, not to Lightroom, and macOS gives the helper no reliable way to tell who started it. So any program running under your macOS account can start it and use its access to:
+
+- Add photos to your library.
+- Create and rename albums, and change which photos are in them.
+- Ask to delete photos and albums. macOS still shows its confirmation dialog each time.
+- Check whether a photo is in your library and which albums it is in, if the program already has the photo's identifier.
+
+The helper has no command that hands over your photos or lists what is in your library. To withdraw its access, turn it off in System Settings > Privacy & Security > Photos. Publishing won't work until you turn it back on.
+
 ### Delete Confirmation Dialog
 
 When removing or republishing photos, macOS will present a system confirmation dialog asking permission to delete from Apple Photos. This is a PhotoKit requirement enforced by Apple; apps cannot silently delete photos from the user's library. The dialog is expected and unavoidable.
