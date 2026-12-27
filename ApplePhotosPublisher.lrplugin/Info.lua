@@ -20,12 +20,17 @@ return {
     LrPluginName = 'Apple Photos Publisher',
     LrPluginInfoUrl = 'https://github.com/brettbuddin/ApplePhotosPublisher',
     LrInitPlugin = 'PluginInit.lua',
+    LrPluginInfoProvider = 'PluginInfoProvider.lua',
     LrMetadataProvider = 'PhotosMetadataDefinition.lua',
 
     LrLibraryMenuItems = {
         {
             title = 'Reconcile Apple Photos Albums',
             file = 'ReconcileAlbums.lua',
+        },
+        {
+            title = 'Save Apple Photos Publisher Diagnostics',
+            file = 'SaveDiagnostics.lua',
         },
     },
 

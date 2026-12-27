@@ -15,6 +15,11 @@ enum CollectionRunner {
     static func run(
         _ body: (any PhotoLibrary) async throws -> CollectionRef?
     ) async -> String {
+        await respond { XMLOutput.collectionSuccess(collection: try await body($0)) }
+    }
+
+    /// As ``run(_:)``, for a command that has more to say than which container it resolved.
+    static func respond(_ body: (any PhotoLibrary) async throws -> String) async -> String {
         let photoKit = PhotoKitAccessor()
         do {
             try await photoKit.ensureWriteAccess()
@@ -26,7 +31,7 @@ enum CollectionRunner {
         }
 
         do {
-            return XMLOutput.collectionSuccess(collection: try await body(photoKit))
+            return try await body(photoKit)
         } catch let error as PhotoKitError {
             return XMLOutput.collectionError(
                 code: error.code, message: error.errorDescription ?? "Operation failed")
@@ -46,12 +51,15 @@ enum AlbumSync {
 
     /// Removes what the album should not hold, then adds what it is missing.
     ///
-    /// A photo Lightroom still claims but Photos no longer has is reported and skipped.
+    /// A photo Lightroom still claims but Photos no longer has is skipped and handed back.
     /// Failing instead would abandon the rest of the album having already taken the surplus
     /// out, which leaves it further from what was asked for than when it started.
+    ///
+    /// - Returns: The assets Photos does not have, as they were given.
+    @discardableResult
     static func apply(
         photoKit: any PhotoLibrary, identifier: String, assets: [String]
-    ) async throws {
+    ) async throws -> [String] {
         // An absent album reads as an empty one, which would pass for success when there is
         // nothing to add to it.
         guard await photoKit.albumExists(identifier: identifier) else {
@@ -67,14 +75,15 @@ enum AlbumSync {
             try await photoKit.removeAssets(identifiers: surplus, fromAlbum: identifier)
         }
 
+        var missing: [String] = []
         for asset in assets where !presentPrefixes.contains(asset.uuidPrefix) {
             do {
                 try await photoKit.addAsset(identifier: asset, toAlbum: identifier)
             } catch PhotoKitError.assetNotFound {
-                let msg = "Warning: \(asset) is no longer in Photos\n"
-                FileHandle.standardError.write(Data(msg.utf8))
+                missing.append(asset)
             }
         }
+        return missing
     }
 }
 
@@ -110,8 +119,8 @@ enum LibraryRecognition {
 
 /// Checks that Photos is on the library Lightroom has been publishing to.
 ///
-/// Run before a reconcile makes a missing album again, with a sample of the photos the
-/// catalog has recorded. Changes nothing itself.
+/// Run with a sample of the photos the catalog has recorded, before anything that would take a
+/// photo or an album Photos does not have for one that was deleted. Changes nothing itself.
 struct RecognizeCommand: AsyncParsableCommand {
     static var configuration = CommandConfiguration(
         commandName: "recognize",
@@ -239,11 +248,10 @@ struct AlbumCommand: AsyncParsableCommand {
 
         mutating func run() async {
             let (identifier, assets, assetsFile) = (self.identifier, self.assets, self.assetsFile)
-            print(await CollectionRunner.run { photoKit in
-                try await AlbumSync.apply(
+            print(await CollectionRunner.respond { photoKit in
+                XMLOutput.collectionSuccess(missing: try await AlbumSync.apply(
                     photoKit: photoKit, identifier: identifier,
-                    assets: assets + IdentifierFile.read(assetsFile))
-                return nil
+                    assets: assets + IdentifierFile.read(assetsFile)))
             })
         }
     }

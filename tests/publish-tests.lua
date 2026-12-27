@@ -10,6 +10,45 @@ local modules = {}
 function import(name) return assert(modules[name], name) end
 _PLUGIN = { id = 'org.buddin.lrphotossync', path = '/plugin' }
 
+-- Lightroom's calls can yield, and one that does so inside a plain pcall raises "Yielding is
+-- not allowed within a C or metamethod call". Only LrTasks.pcall may go around them. So every
+-- stand-in for one counts as yielding, and the plugin's files are given a pcall that notices.
+-- Noticed rather than only raised, since what raises inside a pcall is easily swallowed.
+local insidePcall = 0
+local badYields = {}
+local function yields(what)
+    if insidePcall > 0 then
+        table.insert(badYields, what)
+        error('Yielding is not allowed within a C or metamethod call', 0)
+    end
+end
+--- Make every method of a stand-in one that yields.
+local function yielding(name, object)
+    for key, method in pairs(object) do
+        if type(method) == 'function' then
+            object[key] = function(...)
+                yields(name .. ':' .. key)
+                return method(...)
+            end
+        end
+    end
+    return object
+end
+local pluginGlobals = setmetatable({
+    pcall = function(...)
+        insidePcall = insidePcall + 1
+        local results = { n = 0 }
+        local function keep(...) results = { n = select('#', ...), ... } end
+        keep(pcall(...))
+        insidePcall = insidePcall - 1
+        return (table.unpack or unpack)(results, 1, results.n)
+    end,
+}, { __index = _G, __newindex = _G })
+local function dofile(path)
+    if not setfenv then return assert(loadfile(path, 't', pluginGlobals))() end
+    return setfenv(assert(loadfile(path)), pluginGlobals)()
+end
+
 local catalog
 local dialogs = {}
 local dialogText
@@ -18,11 +57,15 @@ modules.LrApplication = { activeCatalog = function() return catalog end }
 modules.LrDialogs = { message = function(title, text)
     table.insert(dialogs, title)
     dialogText = text
-end, confirm = function(title)
+end, confirm = function(title, text)
     table.insert(dialogs, title)
+    dialogText = text
     return confirmAnswer
 end }
-modules.LrErrors = { throwUserError = function(message) error(message, 0) end }
+modules.LrErrors = {
+    throwUserError = function(message) error(message, 0) end,
+    throwCanceled = function() error('canceled', 0) end,
+}
 modules.LrTasks = { pcall = pcall, startAsyncTask = function(fn) fn() end }
 modules.LrFunctionContext = { callWithContext = function(_, fn) fn() end }
 modules.LrFileUtils = {
@@ -39,7 +82,10 @@ modules.LrFileUtils = {
         end
     end,
 }
-modules.LrDate = { currentTime = function() return 'publish-tests' end }
+modules.LrDate = { currentTime = function() return 1000 end }
+modules.LrSystemInfo = { osVersion = function() return 'macOS' end }
+-- Everything here runs with tracing on, so that its lines are run too.
+modules.LrPrefs = { prefsForPlugin = function() return { traceLogging = true } end }
 modules.LrPathUtils = {
     child = function(parent, child) return parent .. '/' .. child end,
     getStandardFilePath = function() return '/tmp' end,
@@ -91,16 +137,20 @@ modules.LrXml = {
 local library = {}
 local memberships = {} -- asset identifier -> the album identifiers holding it
 local sentIds = {} -- the id of each photo in the last manifest
-local commands = {}
+local commands = {} -- what the helper was asked to do, other than checking the library
+local everything = {} -- the same with those checks
 local albums = {}
 local imported = 0
 local restoreFailure = '' -- extra XML on each imported photo's result
-local crashAfter -- how many photos the helper imports before dying
+local noIdentifier -- the helper calls an import a success and does not say what it made
+local crashAfter -- how many photos the helper imports before dying, or 'before the album'
+local albumsMade = 0 -- how many albums imports have made
 local deleteFailure -- error code deletions fail with
 local duringDelete -- what else happens while a deletion waits on Photos and the user
 local launchError -- raised by the launcher once the helper has run
 local helperFiles = {} -- every file the plugin has handed the helper
 local logLines = {}
+local traceLines = {}
 
 local function childText(node, name)
     for _, child in ipairs(node.children) do
@@ -124,7 +174,20 @@ local function runImport(manifestPath, journalPath)
     file:close()
     local album
     for _, block in ipairs(manifest.children) do
-        if block:name() == 'album' then album = childText(block, 'identifier') end
+        if block:name() == 'album' then
+            -- As the helper does: an album that is not recorded, or not there, is made, and it
+            -- is in the journal before anything is imported.
+            album = childText(block, 'identifier')
+            if crashAfter == 'before the album' then
+                journal:close()
+                return nil
+            end
+            if not album or albums[album] == false then
+                albumsMade = albumsMade + 1
+                album = 'batch-made-' .. albumsMade
+            end
+            journal:write('album ' .. album .. '\n')
+        end
     end
     local results = {}
     sentIds = {}
@@ -162,8 +225,9 @@ local function runImport(manifestPath, journalPath)
                     memberships[identifier] = memberships[identifier] or {}
                     memberships[identifier][album] = true
                 end
-                body = '<status>success</status><localIdentifier>' .. identifier
-                    .. '</localIdentifier><url>photos:x</url>'
+                body = '<status>success</status>'
+                    .. (noIdentifier and '' or '<localIdentifier>' .. identifier .. '</localIdentifier>')
+                    .. '<url>photos:x</url>'
                     .. (reuse and '<reused>true</reused>' or restoreFailure)
                     .. (restored ~= '' and '<albumsRestored>' .. restored .. '</albumsRestored>' or '')
             end
@@ -174,7 +238,9 @@ local function runImport(manifestPath, journalPath)
     if crashed then journal:write('cut-sho') end
     journal:close()
     if crashed then return nil end
-    return '<batchImportResult><status>success</status><results>' .. table.concat(results)
+    return '<batchImportResult><status>success</status>'
+        .. (album and '<album><identifier>' .. album .. '</identifier></album>' or '')
+        .. '<results>' .. table.concat(results)
         .. '</results></batchImportResult>'
 end
 
@@ -182,9 +248,12 @@ local modulesByPath = {}
 modulesByPath['lib/Logger'] = {
     info = function(_, line) table.insert(logLines, line) end,
     error = function(_, line) table.insert(logLines, line) end,
+    trace = function(_, line) table.insert(traceLines, line) end,
+    enable = function() end,
 }
 modulesByPath['lib/Shell'] = {
     executeAppWithOutput = function(_, arguments)
+        yields('launching the helper')
         -- Record the listed assets in place of the file that holds them.
         local assets = {}
         local shown = table.concat(arguments, ' ')
@@ -199,7 +268,8 @@ modulesByPath['lib/Shell'] = {
             shown = table.concat(arguments, ' ', 1, #arguments - 2)
             if #assets > 0 then shown = shown .. ' ' .. table.concat(assets, ' ') end
         end
-        table.insert(commands, shown)
+        table.insert(everything, shown)
+        if arguments[1] ~= 'recognize' then table.insert(commands, shown) end
         local xml
         if arguments[1] == 'delete' and duringDelete then duringDelete() end
         if arguments[1] == 'import' then
@@ -235,14 +305,31 @@ modulesByPath['lib/Shell'] = {
                 and '<collectionResult><status>success</status></collectionResult>'
                 or '<collectionResult><status>error</status>'
                     .. '<errorCode>LIBRARY_NOT_RECOGNIZED</errorCode></collectionResult>'
-        elseif arguments[2] ~= 'ensure' and albums[arguments[4]] == false then
+        elseif arguments[2] ~= 'ensure' and arguments[2] ~= 'delete'
+            and albums[arguments[4]] == false then
+            -- Deleting one that is gone already is no failure, and making one is the point.
             xml = '<collectionResult><status>error</status><errorCode>ALBUM_NOT_FOUND</errorCode>'
                 .. '</collectionResult>'
         elseif arguments[2] ~= 'ensure' and albums[arguments[4]] == 'broken' then
             xml = '<collectionResult><status>error</status><errorCode>COLLECTION_FAILED</errorCode>'
                 .. '</collectionResult>'
         else
+            -- As the helper does: a sync sets the album to exactly the assets it is given, and
+            -- names the ones Photos does not have.
+            local missing = ''
+            if arguments[2] == 'sync' then
+                for _, held in pairs(memberships) do held[arguments[4]] = nil end
+                for _, id in ipairs(assets) do
+                    if library[id] then
+                        memberships[id] = memberships[id] or {}
+                        memberships[id][arguments[4]] = true
+                    else
+                        missing = missing .. '<identifier>' .. id .. '</identifier>'
+                    end
+                end
+            end
             xml = '<collectionResult><status>success</status><identifier>made-album</identifier>'
+                .. (missing ~= '' and '<missing>' .. missing .. '</missing>' or '')
                 .. '</collectionResult>'
         end
         if launchError then error(launchError, 0) end
@@ -267,9 +354,30 @@ end
 
 local function newPhoto(identifier)
     local photo = { localIdentifier = newId(), properties = { photosLocalIdentifier = identifier } }
+    photo.properties.photosAssetOwner = identifier and 'UUID-' .. photo.localIdentifier
+    function photo:getRawMetadata(key)
+        return ({ uuid = 'UUID-' .. self.localIdentifier, isVirtualCopy = self.master ~= nil,
+            countVirtualCopies = self.copies or 0 })[key]
+    end
     function photo:getFormattedMetadata() return 'IMG_' .. self.localIdentifier end
     function photo:getPropertyForPlugin(_, key) return self.properties[key] end
     function photo:setPropertyForPlugin(_, key, value) self.properties[key] = value end
+    return yielding('photo', photo)
+end
+
+--- A photo as it was published before the owner of an identifier was recorded.
+local function newOldPhoto(identifier)
+    local photo = newPhoto(identifier)
+    photo.properties.photosAssetOwner = nil
+    return photo
+end
+
+--- A virtual copy, which Lightroom hands everything recorded on its master.
+local function newVirtualCopy(master)
+    local photo = newPhoto()
+    for key, value in pairs(master.properties) do photo.properties[key] = value end
+    photo.master = master
+    master.copies = (master.copies or 0) + 1
     return photo
 end
 
@@ -281,7 +389,7 @@ local function newPublishedPhoto(photo, remoteId)
     function published:setRemoteUrl() end
     function published:getEditedFlag() return self.edited end
     function published:setEditedFlag(value) self.edited = value end
-    return published
+    return yielding('published photo', published)
 end
 
 local function newCollection(name, publishedPhotos, remoteId)
@@ -292,7 +400,7 @@ local function newCollection(name, publishedPhotos, remoteId)
     function collection:getRemoteId() return self.remoteId end
     function collection:setRemoteId(value) self.remoteId = value end
     function collection:getCollectionInfoSummary() return { isDefaultCollection = false } end
-    return collection
+    return yielding('collection', collection)
 end
 
 local function newCatalog(collections, activeSources)
@@ -309,23 +417,30 @@ local function newCatalog(collections, activeSources)
     function catalog:getPropertyForPlugin(_, key) return self[key] end
     function catalog:setPropertyForPlugin(_, key, value) self[key] = value end
     function catalog:getActiveSources() return activeSources or {} end
-    function catalog:withWriteAccessDo(_, fn) fn() end
     -- As the SDK has it: a busy catalog raises unless the call says how long to wait, and a
     -- wait that runs out returns 'aborted' without running anything.
+    function catalog:withWriteAccessDo(_, fn, timeoutParams)
+        return self:withPrivateWriteAccessDo(fn, timeoutParams)
+    end
     function catalog:withPrivateWriteAccessDo(fn, timeoutParams)
         if self.busy and not (timeoutParams and timeoutParams.timeout) then
             error('blocked by another write access call')
         end
         if self.busy == 'for good' then return 'aborted' end
+        if self.busy == 'for one write' then
+            self.busy = nil
+            return 'aborted'
+        end
         fn()
         return 'executed'
     end
+    yielding('catalog', catalog)
     for _, collection in ipairs(collections) do collection.catalog = catalog end
-    commands = {}
+    commands, everything = {}, {}
 end
 
 --- Publish photos to a collection, every one of them rendering to the same path.
-local function publish(collection, photos)
+local function publish(collection, photos, onRecorded)
     local renditions = {}
     for _, photo in ipairs(photos) do
         local rendition = { photo = photo, destinationPath = '/tmp/IMG_0001.jpg' }
@@ -334,13 +449,18 @@ local function publish(collection, photos)
             assert(not self.skipped)
             return true, self.destinationPath
         end
-        function rendition:recordPublishedPhotoId(value) self.recorded = value end
+        function rendition:recordPublishedPhotoId(value)
+            self.recorded = value
+            if onRecorded then onRecorded(value) end
+        end
         function rendition:recordPublishedPhotoUrl() end
         function rendition:uploadFailed(message) self.failure = message end
         table.insert(renditions, rendition)
     end
     local session = {
         countRenditions = function() return #renditions end,
+        recordRemoteCollectionId = function(_, id) collection.remoteId = id end,
+        recordRemoteCollectionUrl = function(_, url) collection.remoteUrl = url end,
         renditions = function() return ipairs(renditions) end,
     }
     provider.processRenderedPhotos(nil, {
@@ -520,12 +640,12 @@ provider.deletePhotosFromPublishedCollection({}, { 'both' },
 assert(#acknowledged == 1 and library.both, 'the photo leaves the collection and stays in Photos')
 provider.renamePublishedCollection({}, { remoteId = 'deleted-album', name = 'Found' })
 
-commands = {}
+commands, everything = {}, {}
 local repaired = modulesByPath['lib/Albums'].reconcile(lost)
 assert(repaired.status == 'success' and lost.remoteId == 'made-album')
 -- Before making it again, it asks whether Photos still has the catalog's photos.
-assert(table.concat(commands, '|') == 'album sync --identifier deleted-album both|recognize both'
-    .. '|album ensure --name=Lost|album sync --identifier made-album both', table.concat(commands, '|'))
+assert(table.concat(everything, '|') == 'album sync --identifier deleted-album both|recognize both'
+    .. '|album ensure --name=Lost|album sync --identifier made-album both', table.concat(everything, '|'))
 assert(repaired.recreated, 'the caller is told the album had to be made again')
 
 -- The menu action says so, since an album coming back should not be a surprise.
@@ -568,8 +688,8 @@ do
 
     newCatalog({ empty, full, wiped })
     dofile(ROOT .. 'ReconcileAlbums.lua')
-    assert(table.concat(commands, '|') == 'album sync --identifier real-2'
-        .. '|recognize elsewhere-1 elsewhere-2 elsewhere-3', table.concat(commands, '|'))
+    assert(table.concat(everything, '|') == 'album sync --identifier real-2'
+        .. '|recognize elsewhere-1 elsewhere-2 elsewhere-3', table.concat(everything, '|'))
     assert(unchanged(), 'every collection keeps the album it has in its own library')
     assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
     assert(dialogText == 'Updated 0 albums in Apple Photos to match Lightroom.\n\n'
@@ -600,10 +720,10 @@ do
     library = { ['elsewhere-3'] = true }
     newCatalog({ empty, full, wiped }, { wiped })
     dofile(ROOT .. 'ReconcileAlbums.lua')
-    assert(table.concat(commands, '|') == 'album sync --identifier real-3 elsewhere-3'
+    assert(table.concat(everything, '|') == 'album sync --identifier real-3 elsewhere-3'
         .. '|recognize elsewhere-1 elsewhere-2 elsewhere-3|recognize elsewhere-3'
         .. '|album ensure --name=Wiped|album sync --identifier made-album elsewhere-3',
-        table.concat(commands, '|'))
+        table.concat(everything, '|'))
 end
 
 -- The sample is an even share from every collection, spread through each one. A run with no
@@ -615,27 +735,28 @@ do
         rows[i] = newPublishedPhoto(newPhoto('big-' .. i), 'big-' .. i)
         library['big-' .. i] = true
     end
+    library['small-1'] = true
     local big = newCollection('Big', rows, 'big-album')
     local small = newCollection('Small',
         { newPublishedPhoto(newPhoto('small-1'), 'small-1') }, 'small-album')
     newCatalog({ big, small }, { big })
     dofile(ROOT .. 'ReconcileAlbums.lua')
-    local sample = commands[2]
+    local sample = everything[2]
     assert(select(2, sample:gsub('%S+', '')) == 52, sample)
     assert(sample:find('^recognize big%-1 big%-6 ') and sample:find(' big%-246 small%-1$'), sample)
     assert(big.remoteId == 'made-album')
 
     newCatalog({ small }, { small })
     dofile(ROOT .. 'ReconcileAlbums.lua')
-    assert(table.concat(commands, '|') == 'album sync --identifier small-album small-1',
-        table.concat(commands, '|'))
+    assert(table.concat(everything, '|') == 'album sync --identifier small-album small-1',
+        table.concat(everything, '|'))
 
     local default = newCollection('Apple Photos',
         { newPublishedPhoto(newPhoto('small-1'), 'small-1') })
     function default:getCollectionInfoSummary() return { isDefaultCollection = true } end
     newCatalog({ default }, { default })
     dofile(ROOT .. 'ReconcileAlbums.lua')
-    assert(#commands == 0 and dialogs[#dialogs] == 'Nothing to reconcile')
+    assert(#everything == 0 and dialogs[#dialogs] == 'Nothing to reconcile')
 end
 
 -- Any other failure is still a failure, and must leave a superseded copy something can name.
@@ -742,6 +863,46 @@ publish(batch, { n2, n3 })
 crashAfter, deleteFailure = nil, nil
 assert(catalog.leftoverCopies == 'imported-' .. imported, catalog.leftoverCopies)
 print('PASS: a crash partway through a publish leaves no duplicates')
+
+-- The album was made before the first photo, so a batch that dies on a collection's first
+-- publish has one too. It is recorded, or the next publish would make another beside it. The
+-- same goes for one made in place of an album deleted in Photos.
+for _, recorded in ipairs({ false, 'deleted-album' }) do
+    library, memberships, albums = {}, {}, { ['deleted-album'] = false }
+    local photos = { newPhoto(), newPhoto() }
+    local fresh = newCollection('Fresh', {}, recorded or nil)
+    newCatalog({ fresh })
+    local before = albumsMade
+    crashAfter = 1
+    local failed = publish(fresh, photos)
+    crashAfter = nil
+    assert(failed[1].failure and failed[2].failure)
+    local made = 'batch-made-' .. (before + 1)
+    assert(fresh.remoteId == made and fresh.remoteUrl:find(made, 1, true), tostring(fresh.remoteId))
+    assert(commands[#commands] == 'delete imported-' .. imported,
+        'only the photo is deleted: ' .. commands[#commands])
+    assert(next(library) == nil)
+
+    local again = publish(fresh, photos)
+    assert(albumsMade == before + 1 and fresh.remoteId == made, 'one album, used twice')
+    for _, rendition in ipairs(again) do
+        assert(not rendition.failure and memberships[rendition.recorded][made])
+    end
+end
+
+-- One that dies before it has an album leaves what the collection had, and so does a later
+-- failure on a collection whose album is fine.
+for _, when in ipairs({ 'before the album', 0 }) do
+    library, albums = {}, {}
+    local settled = newCollection('Settled', {}, 'settled-album')
+    newCatalog({ settled })
+    crashAfter = when
+    assert(publish(settled, { newPhoto() })[1].failure)
+    crashAfter = nil
+    assert(settled.remoteId == 'settled-album')
+end
+albums = {}
+print('PASS: a batch that fails keeps the album it made')
 
 -- Reconciling everything asks first, because it takes out photos added by hand.
 library = { solo = true }
@@ -877,7 +1038,7 @@ Leftovers.delete(catalog, index, { 'e1' })
 assert(catalog.leftoverCopies == 'e1', 'recorded once the catalog was free')
 catalog.busy, logLines = 'for good', {}
 Leftovers.delete(catalog, index, { 'f1' })
-assert(table.concat(logLines, '\n'):find('(f1 e1 were not deleted): aborted', 1, true),
+assert(table.concat(logLines, '\n'):find('(f1 e1 were not deleted): Lightroom was busy', 1, true),
     table.concat(logLines, '\n'))
 catalog.busy, deleteFailure = nil, nil
 print('PASS: the record of old copies survives overlapping, failed and delayed writes')
@@ -1018,3 +1179,517 @@ do
     assert(#dialogs == 1 and dialogs[1] == 'Nothing to reconcile', table.concat(dialogs, ' | '))
 end
 print('PASS: reconciling everything asks only about collections with an album')
+
+-- A write to the catalog waits its turn, and the photo and the collection always end up
+-- naming the same asset, whether or not the turn comes.
+do
+    local photo = newPhoto('v1')
+    local row, other = newPublishedPhoto(photo, 'v1'), newPublishedPhoto(photo, 'v1')
+    local shared = newPhoto('shared')
+    local target = newCollection('Busy', { row }, 'busy-album')
+    row.edited, other.edited = true, true
+    library = { v1 = true, shared = true }
+    memberships = { v1 = { ['busy-album'] = true, ['other-album'] = true } }
+    newCatalog({ target, newCollection('Other', { other, newPublishedPhoto(shared, 'shared') },
+        'other-album') })
+
+    -- For good: nothing counts as published, the reused photo included. The new copy is the
+    -- one that goes, and the reused asset, which is still its photo's own, does not.
+    catalog.busy, logLines, dialogs = 'for good', {}, {}
+    local before = imported
+    local failed, reused = (table.unpack or unpack)(publish(target, { photo, shared }))
+    assert(imported == before + 1 and reused.skipped)
+    assert(not failed.recorded and failed.failure:find('Lightroom was busy', 1, true), failed.failure)
+    assert(library.v1 and not library['imported-' .. imported], 'the old copy stays and the new one goes')
+    assert(library.shared and Assets.identifier(shared) == 'shared')
+    assert(Assets.identifier(photo) == 'v1' and row.remoteId == 'v1' and other.remoteId == 'v1')
+    assert(row.edited and other.edited and #dialogs == 0)
+
+    -- Refusing to delete the new copy while the catalog is busy leaves the log to name it.
+    deleteFailure, logLines = 'USER_CANCELLED', {}
+    failed = publish(target, { photo })[1]
+    assert(failed.failure and library['imported-' .. imported])
+    assert(table.concat(logLines, '\n'):find('(imported-' .. imported .. ' were not deleted)', 1, true))
+    deleteFailure = nil
+
+    -- Free again straight after, no other collection is sent to the copy being deleted.
+    catalog.busy, dialogs = 'for one write', {}
+    failed = publish(target, { photo })[1]
+    assert(failed.failure and not catalog.busy and not library['imported-' .. imported])
+    assert(other.remoteId == 'v1' and other.edited and library.v1 and #dialogs == 0)
+
+    -- Free again within the wait, the same publish goes through and starts from a clean slate.
+    catalog.busy = true
+    local done = publish(target, { photo, shared })
+    assert(not done[1].failure and done[1].recorded == 'imported-' .. imported)
+    assert(Assets.identifier(photo) == done[1].recorded and other.remoteId == done[1].recorded)
+    assert(done[2].recorded == 'shared')
+    assert(not library.v1 and library[done[1].recorded] and not other.edited)
+end
+print('PASS: a publish that cannot be recorded fails whole, and the next one starts clean')
+
+-- The photo is written before Lightroom is told it is published, so being stopped between the
+-- two leaves the photo ahead of the collection. The next publish repairs that.
+do
+    local photo = newPhoto('v1')
+    local row, other = newPublishedPhoto(photo, 'v1'), newPublishedPhoto(photo, 'v1')
+    row.edited = true
+    library, memberships = { v1 = true }, {}
+    local target = newCollection('Stopped', { row }, 'stopped-album')
+    newCatalog({ target, newCollection('Other', { other }, 'other-album') })
+    local wrote
+    local set = photo.setPropertyForPlugin
+    function photo:setPropertyForPlugin(...)
+        wrote = true
+        return set(self, ...)
+    end
+    local seen = {}
+    local result = publish(target, { photo }, function(value)
+        table.insert(seen, wrote and Assets.identifier(photo) == value)
+    end)[1]
+    assert(#seen == 1 and seen[1], 'the photo has the asset by the time the collection is told')
+    -- Lightroom puts what was recorded on the collection; here it never got to.
+    assert(row.remoteId == 'v1' and result.recorded == Assets.identifier(photo))
+    local again = publish(target, { photo })[1]
+    assert(not again.failure and library[again.recorded] and other.remoteId == again.recorded)
+    assert(Assets.identifier(photo) == again.recorded and not library[result.recorded])
+end
+print('PASS: a photo is written before the collection is told')
+
+-- A virtual copy starts with what is recorded on its master, and is a photo of its own all the
+-- same. Publishing it takes nothing from the master's asset: not its albums, and not the asset,
+-- which goes for a master that was only exported too, with no collection to speak for it.
+for _, exported in ipairs({ false, true }) do
+    library = { original = true }
+    memberships = { original = { ['by-hand'] = true, ['a-album'] = not exported or nil } }
+    local master = newPhoto('original')
+    local row = newPublishedPhoto(master, 'original')
+    local a = newCollection('A', exported and {} or { row }, 'a-album')
+    local inB = {}
+    local b = newCollection('B', inB, 'b-album')
+    newCatalog({ a, b })
+    local copy = newVirtualCopy(master)
+    local first = publish(b, { copy })[1]
+    assert(not first.failure and not first.skipped and first.recorded ~= 'original')
+    assert(memberships[first.recorded]['b-album'] and not memberships[first.recorded]['by-hand']
+        and not memberships[first.recorded]['a-album'], 'it joins its own album and no other')
+    assert(library.original and memberships.original['by-hand'])
+    assert(#commands == 1 and commands[1]:find('^import'), table.concat(commands, '|'))
+    assert(Assets.identifier(master) == 'original' and row.remoteId == 'original' and not row.edited)
+    assert(Assets.identifier(copy) == first.recorded, 'and from here on it has one of its own')
+
+    -- Editing the copy replaces the copy's.
+    inB[1] = newPublishedPhoto(copy, first.recorded)
+    inB[1].edited = true
+    local second = publish(b, { copy })[1]
+    assert(not library[first.recorded] and library[second.recorded] and library.original)
+    inB[1].remoteId, inB[1].edited = second.recorded, false
+
+    -- Taking it out again deletes the copy's.
+    local done = {}
+    provider.deletePhotosFromPublishedCollection({}, { second.recorded },
+        function(id) table.insert(done, id) end, b.localIdentifier)
+    assert(#done == 1 and not library[second.recorded] and library.original)
+    assert(Assets.recorded(copy) == nil and copy.properties.photosAssetOwner == nil)
+end
+
+-- A master published again after it was copied has moved on, and the copy still holds what it
+-- was handed. That is no more the copy's than it was.
+do
+    library, memberships = { original = true }, { original = { ['by-hand'] = true } }
+    local master = newPhoto('original')
+    local row = newPublishedPhoto(master, 'original')
+    local a, b = newCollection('A', { row }, 'a-album'), newCollection('B', {}, 'b-album')
+    newCatalog({ a, b })
+    local copy = newVirtualCopy(master)
+    row.edited = true
+    deleteFailure = 'USER_CANCELLED'
+    row.remoteId = publish(a, { master })[1].recorded
+    deleteFailure = nil
+    assert(library.original and catalog.leftoverCopies == 'original')
+    local first = publish(b, { copy })[1]
+    assert(library[first.recorded] and not memberships[first.recorded]['by-hand'])
+    assert(Assets.identifier(copy) == first.recorded and Assets.identifier(master) == row.remoteId)
+end
+print('PASS: a virtual copy is published as a photo of its own')
+
+-- A catalog from before owners were recorded. A photo its collection vouches for, and one that
+-- was never copied, are replaced as they always were, and get an owner as they are.
+do
+    library = { vouched = true, plain = true, unsure = true }
+    memberships = { vouched = { ['by-hand'] = true }, plain = {}, unsure = {} }
+    local vouched, plain, unsure = newOldPhoto('vouched'), newOldPhoto('plain'), newOldPhoto('unsure')
+    vouched.copies, unsure.copies = 1, 1
+    local vouchedRow = newPublishedPhoto(vouched, 'vouched')
+    vouchedRow.edited = true
+    local old = newCollection('Old', { vouchedRow }, 'old-album')
+    newCatalog({ old })
+    local done = publish(old, { vouched, plain, unsure })
+    for i, photo in ipairs({ vouched, plain, unsure }) do
+        assert(not done[i].failure and Assets.identifier(photo) == done[i].recorded)
+        assert(select(2, Assets.identifier(photo)), 'its owner is recorded with it')
+    end
+    assert(memberships[done[1].recorded]['by-hand'] and not library.vouched and not library.plain)
+    assert(library.unsure, 'one that may be a virtual copy\'s is left in Photos')
+
+    -- Reconciling has no asset to change, so it writes nothing to the photos. A write to each
+    -- of them could have Lightroom ask for the whole catalog to be published again.
+    library = { still = true }
+    local still = newOldPhoto('still')
+    newCatalog({ newCollection('Still', { newPublishedPhoto(still, 'still') }, 'still-album') })
+    catalog.busy = 'for good'
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogs[#dialogs] == 'Albums reconciled', dialogText)
+    assert(still.properties.photosAssetOwner == nil and Assets.identifier(still) == 'still')
+end
+print('PASS: identifiers from before owners were recorded are kept where they are certain')
+
+-- Reconciling with the catalog busy is a failure for each collection that needed a write, in
+-- the summary with the rest, and no more than one album is made for each.
+do
+    local drifted = newPhoto('new')
+    library = { new = true, old = true, fine = true }
+    local stale = newPublishedPhoto(drifted, 'old')
+    local unmade = newCollection('Unmade', { newPublishedPhoto(newPhoto('fine'), 'fine') })
+    newCatalog({ unmade, newCollection('Drifted', { stale }, 'drifted-album'),
+        newCollection('Fine', { newPublishedPhoto(newPhoto('fine'), 'fine') }, 'fine-album') })
+    catalog.busy, dialogs = 'for good', {}
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogs[#dialogs] == 'Some albums could not be reconciled', table.concat(dialogs, ' | '))
+    assert(dialogText:find('Updated 1 album ', 1, true), dialogText)
+    assert(dialogText:find('Unmade: Lightroom was busy', 1, true), dialogText)
+    assert(dialogText:find('a new, empty album called "Unmade"', 1, true), dialogText)
+    assert(dialogText:find('Drifted: Lightroom was busy', 1, true), dialogText)
+    local ensured = 0
+    for _, command in ipairs(commands) do
+        ensured = ensured + (command:find('^album ensure') and 1 or 0)
+    end
+    assert(ensured == 1 and not unmade.remoteId)
+    assert(library.old and stale.remoteId == 'old', 'a copy something still names is not deleted')
+
+    catalog.busy = nil
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogs[#dialogs] == 'Albums reconciled', dialogText)
+    assert(unmade.remoteId and stale.remoteId == 'new' and not library.old)
+end
+print('PASS: a catalog too busy to write to is one failure for each album it touches')
+
+-- A photo whose own asset was deleted in Photos, while another collection still names an older
+-- copy that is there. That copy is the only one, and the only record of its favorite status and
+-- albums, so reconcile keeps it, files it where the photo belongs and asks for a publish.
+-- Whichever collection comes first, and with an unrelated photo there to be left alone.
+for _, order in ipairs({ { 1, 2 }, { 2, 1 } }) do
+    library = { live = true, well = true }
+    memberships = { live = { ['their-album'] = true, ['by-hand'] = true } }
+    local photo, well = newPhoto('gone'), newPhoto('well')
+    local mineRow, theirRow = newPublishedPhoto(photo, 'gone'), newPublishedPhoto(photo, 'live')
+    local wellRow = newPublishedPhoto(well, 'well')
+    local both = { newCollection('Mine', { mineRow, wellRow }, 'mine-album'),
+        newCollection('Theirs', { theirRow }, 'their-album') }
+    newCatalog({ both[order[1]], both[order[2]] })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(library.live, 'the only copy Photos has must stay')
+    assert(not table.concat(commands, '|'):find('delete', 1, true), table.concat(commands, '|'))
+    assert(dialogs[#dialogs] == 'Albums reconciled', dialogText)
+    assert(dialogText:find('no longer had the current copy of 1 photo. Publish to put it back.',
+        1, true), dialogText)
+    assert(mineRow.edited and theirRow.edited, 'every collection asks to publish it')
+    assert(not wellRow.edited and wellRow.remoteId == 'well', 'the photo beside it is left alone')
+    assert(Assets.identifier(photo) == 'live' and mineRow.remoteId == 'live')
+    assert(memberships.live['mine-album'] and memberships.live['their-album'])
+
+    -- Either collection can be published first. The new copy takes over everything the older
+    -- one had, and only then does that one go.
+    local copy = publish(both[order[1]], { photo })[1]
+    assert(not copy.failure and not library.live and library[copy.recorded])
+    assert(memberships[copy.recorded]['by-hand'] and memberships[copy.recorded]['mine-album']
+        and memberships[copy.recorded]['their-album'])
+end
+
+-- With no copy left there is nothing to keep, so it is marked and the next publish imports it.
+-- Counted once, though two of the collections publish it, and again on a run before that publish.
+do
+    library, memberships = { stays = true, also = true }, {}
+    local photo = newPhoto('gone')
+    local rowA, rowB = newPublishedPhoto(photo, 'gone'), newPublishedPhoto(photo, 'gone')
+    local a = newCollection('A', { rowA, newPublishedPhoto(newPhoto('stays'), 'stays') }, 'a-album')
+    local b = newCollection('B', { rowB, newPublishedPhoto(newPhoto('also'), 'also') }, 'b-album')
+    newCatalog({ a, b })
+    for _ = 1, 2 do
+        commands = {}
+        dofile(ROOT .. 'ReconcileAlbums.lua')
+        assert(dialogText:find('Updated 2 albums', 1, true)
+            and dialogText:find('current copy of 1 photo.', 1, true), dialogText)
+        assert(table.concat(commands, '|') == 'album sync --identifier a-album gone stays'
+            .. '|album sync --identifier b-album gone also', table.concat(commands, '|'))
+        assert(rowA.edited and rowB.edited)
+    end
+    local copy = publish(a, { photo })[1]
+    assert(not copy.skipped and library[copy.recorded] and Assets.identifier(photo) == copy.recorded)
+    assert(rowB.remoteId == copy.recorded and rowB.edited, 'B publishes it to get it into its album')
+end
+
+-- The same for a photo only its collection has an identifier for. A missing one is not taken.
+do
+    library, memberships = { stays = true }, {}
+    local photo = newPhoto()
+    local row = newPublishedPhoto(photo, 'gone')
+    newCatalog({ newCollection('Early', { row, newPublishedPhoto(newPhoto('stays'), 'stays') }, 'early') })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(Assets.identifier(photo) == nil and row.remoteId == 'gone' and row.edited)
+end
+
+-- Two older copies, the first of them gone too. The one that is there is found, and a copy that
+-- was not looked for keeps its collection to name it.
+for _, there in ipairs({ { 'second' }, { 'first', 'second' } }) do
+    library, memberships = {}, {}
+    for _, id in ipairs(there) do library[id] = true end
+    local photo = newPhoto('gone')
+    local row, first, second = newPublishedPhoto(photo, 'gone'), newPublishedPhoto(photo, 'first'),
+        newPublishedPhoto(photo, 'second')
+    local target = newCollection('Target', { row }, 'target')
+    newCatalog({ target, newCollection('F', { first }, 'f'), newCollection('S', { second }, 's') })
+    local run = {}
+    local result = modulesByPath['lib/Albums'].reconcile(target, run)
+    assert(result.status == 'success' and run.missing[photo.localIdentifier] and not result.deleted)
+    assert(Assets.identifier(photo) == there[1] and row.remoteId == there[1])
+    assert(first.remoteId == there[1] and second.remoteId == 'second' and library.second)
+    assert(row.edited and first.edited and second.edited)
+end
+
+-- An album can be there on the wrong library, left by one publish made while Photos was on it.
+-- Nearly all of its photos are missing then, and none of them are marked.
+do
+    library, memberships = { planted = true }, {}
+    local rows = { newPublishedPhoto(newPhoto('planted'), 'planted') }
+    for i = 1, 5 do rows[i + 1] = newPublishedPhoto(newPhoto('home-' .. i), 'home-' .. i) end
+    newCatalog({ newCollection('Visited', rows, 'visited-album') })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
+    assert(dialogText:find('Visited: LIBRARY_NOT_RECOGNIZED', 1, true), dialogText)
+    for _, row in ipairs(rows) do assert(not row.edited) end
+
+    -- On the right one, a collection emptied in Photos is marked, since the rest are there.
+    local others = {}
+    for i = 1, 10 do
+        library['other-' .. i] = true
+        others[i] = newPublishedPhoto(newPhoto('other-' .. i), 'other-' .. i)
+    end
+    local emptied = newCollection('Emptied', rows, 'visited-album')
+    newCatalog({ emptied, newCollection('Others', others, 'others-album') }, { emptied })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogText:find('current copy of 5 photos. Publish to put them back.', 1, true), dialogText)
+    assert(not rows[1].edited and rows[2].edited and rows[6].edited)
+end
+
+-- It is mentioned even when the run goes on to fail, as when the user declines to delete
+-- another photo's old copy.
+do
+    library, memberships = { now = true, before = true }, {}
+    local rows = { newPublishedPhoto(newPhoto('gone'), 'gone'), newPublishedPhoto(newPhoto('now'), 'before') }
+    newCatalog({ newCollection('Declined', rows, 'declined-album') })
+    deleteFailure = 'USER_CANCELLED'
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    deleteFailure = nil
+    assert(rows[1].edited and library.before)
+    assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
+    assert(dialogText:find('current copy of 1 photo. Publish to put it back.', 1, true), dialogText)
+end
+
+-- When it cannot be marked, nothing else about it is written either, so the next run sees the
+-- same thing and finishes the job.
+do
+    library, memberships = { live = true }, {}
+    local photo = newPhoto('gone')
+    local row, other = newPublishedPhoto(photo, 'gone'), newPublishedPhoto(photo, 'live')
+    local target = newCollection('Target', { row }, 'target')
+    newCatalog({ target, newCollection('Other', { other }, 'other') })
+    catalog.busy = 'for one write'
+    local result = modulesByPath['lib/Albums'].reconcile(target)
+    assert(result.errorCode == 'CATALOG_WRITE_FAILED'
+        and result.errorMessage:find('no longer in Photos', 1, true), result.errorMessage)
+    assert(Assets.identifier(photo) == 'gone' and row.remoteId == 'gone' and not row.edited)
+    assert(modulesByPath['lib/Albums'].reconcile(target).status == 'success')
+    assert(Assets.identifier(photo) == 'live' and row.edited and other.edited and library.live)
+end
+print('PASS: reconcile keeps the last copy of a photo and asks for it to be published again')
+
+-- On another library everything published is missing, which is not the same as deleted. Publishing,
+-- removing and deleting a collection each ask first, and stopping there changes nothing.
+do
+    local QUESTION = 'Is Photos using the right library?'
+    local photo, beside, collection, rows
+    local function elsewhere(answer)
+        library, memberships, albums = {}, {}, { ['real-album'] = false }
+        photo, beside = newPhoto('real-1'), newPhoto('real-2')
+        rows = { newPublishedPhoto(photo, 'real-1'), newPublishedPhoto(beside, 'real-2') }
+        rows[1].edited = true
+        collection = newCollection('Real', rows, 'real-album')
+        newCatalog({ collection })
+        confirmAnswer, dialogs = answer, {}
+    end
+    local function untouched()
+        assert(#dialogs == 1 and dialogs[1] == QUESTION, table.concat(dialogs, ' | '))
+        assert(table.concat(everything, '|') == 'recognize real-1 real-2', table.concat(everything, '|'))
+        assert(Assets.identifier(photo) == 'real-1' and Assets.identifier(beside) == 'real-2')
+        assert(rows[1].remoteId == 'real-1' and rows[1].edited and collection.remoteId == 'real-album')
+        assert(next(library) == nil and catalog.leftoverCopies == nil)
+    end
+    local acknowledged
+    local function remove()
+        acknowledged = 0
+        provider.deletePhotosFromPublishedCollection({}, { 'real-1' },
+            function() acknowledged = acknowledged + 1 end, collection.localIdentifier)
+    end
+    local function deleteCollection()
+        provider.deletePublishedCollection({}, { remoteId = 'real-album',
+            publishedCollection = collection, photoIds = { 'real-1', 'real-2' } })
+    end
+
+    elsewhere('cancel')
+    local ok, raised = pcall(publish, collection, { photo })
+    assert(not ok and raised == 'canceled', tostring(raised))
+    untouched()
+    elsewhere('cancel')
+    remove()
+    assert(acknowledged == 0, 'Lightroom keeps it in the collection')
+    untouched()
+    elsewhere('cancel')
+    ok, raised = pcall(deleteCollection)
+    assert(not ok and raised == 'Nothing was deleted from Apple Photos.', tostring(raised))
+    untouched()
+
+    -- A library the user has emptied looks the same, so going ahead has to work.
+    elsewhere('ok')
+    local copy = publish(collection, { photo })[1]
+    assert(not copy.failure and library[copy.recorded] and Assets.identifier(photo) == copy.recorded)
+    elsewhere('ok')
+    remove()
+    assert(acknowledged == 1 and Assets.identifier(photo) == nil)
+    elsewhere('ok')
+    deleteCollection()
+    assert(Assets.identifier(photo) == nil and Assets.identifier(beside) == nil)
+
+    -- Half of the photos being there is the right library, and nobody is asked anything.
+    elsewhere('cancel')
+    library['real-2'] = true
+    assert(not publish(collection, { photo })[1].failure and #dialogs == 0)
+    elsewhere('cancel')
+    library['real-2'] = true
+    remove()
+    assert(acknowledged == 1 and #dialogs == 0)
+
+    -- With nothing published there is nothing to tell a library by, and nothing to launch.
+    local fresh = newCollection('Fresh', {})
+    newCatalog({ fresh })
+    assert(not publish(fresh, { newPhoto() })[1].failure and #dialogs == 0)
+    assert(#everything == 1 and everything[1]:find('^import'), table.concat(everything, '|'))
+    newCatalog({ newCollection('Gone', { newPublishedPhoto(newPhoto('x'), 'x') }), fresh })
+    provider.deletePublishedCollection({}, { publishedCollection = fresh, photoIds = {} })
+    assert(#everything == 0 and #dialogs == 0, 'nor for a collection with nothing in Photos')
+
+    -- A check that fails some other way says nothing about the library.
+    elsewhere('cancel')
+    local Importer = modulesByPath['lib/Importer']
+    local recognize = Importer.recognizeLibrary
+    Importer.recognizeLibrary = function() return { status = 'error', errorCode = 'HELPER_CRASHED' } end
+    assert(not publish(collection, { photo })[1].failure and #dialogs == 0)
+    Importer.recognizeLibrary = recognize
+    confirmAnswer, albums = 'ok', {}
+end
+print('PASS: nothing is published, removed or deleted on a library that looks wrong without asking')
+
+-- A success that does not name the new copy cannot say which of the others it replaces. It is a
+-- failure, and every copy there was stays.
+do
+    library, memberships = { v1 = true, drifted = true }, { v1 = {}, drifted = {} }
+    local photo = newPhoto('v1')
+    local row, other = newPublishedPhoto(photo, 'v1'), newPublishedPhoto(photo, 'drifted')
+    row.edited, other.edited = true, true
+    local target = newCollection('Target', { row }, 'target-album')
+    newCatalog({ target, newCollection('Other', { other }, 'other-album') })
+    noIdentifier = true
+    local result = publish(target, { photo })[1]
+    noIdentifier = nil
+    assert(result.failure:find('without saying which copy', 1, true) and not result.recorded)
+    assert(library.v1 and library.drifted and Assets.identifier(photo) == 'v1')
+    assert(row.remoteId == 'v1' and other.remoteId == 'drifted')
+end
+print('PASS: a success that names no copy deletes none')
+
+-- The default collection can still carry the identifier of an album from before it stopped having
+-- one. That album is nobody's to rename or delete.
+do
+    library, albums = { kept = true }, {}
+    local photo = newPhoto('kept')
+    local default = newCollection('Apple Photos', { newPublishedPhoto(photo, 'kept') }, 'stale-album')
+    function default:getCollectionInfoSummary() return { isDefaultCollection = true } end
+    newCatalog({ default })
+    provider.renamePublishedCollection({},
+        { isDefaultCollection = true, remoteId = 'stale-album', name = 'Renamed' })
+    assert(#everything == 0, table.concat(everything, '|'))
+    provider.deletePublishedCollection({}, { isDefaultCollection = true, remoteId = 'stale-album',
+        publishedCollection = default, photoIds = { 'kept' } })
+    assert(table.concat(commands, '|') == 'delete kept', table.concat(commands, '|'))
+    assert(not library.kept and Assets.identifier(photo) == nil, 'its photos are still its own')
+end
+print('PASS: an identifier left on the default collection leads to no album')
+
+-- A collection that drifted onto a copy of its own is all that names it. When the photo leaves that
+-- collection and stays in others, the copy is written down for the next time copies are deleted.
+do
+    local photo, here, there
+    local function drift(named, elsewhere, beside)
+        library, albums = { current = true, drifted = true }, {}
+        photo = newPhoto('current')
+        here = newCollection('Here', { newPublishedPhoto(photo, named) }, 'here-album')
+        there = newCollection('There', { newPublishedPhoto(photo, elsewhere) }, 'there-album')
+        newCatalog({ here, there, beside })
+    end
+    local function remove(photoID)
+        local acknowledged = 0
+        provider.deletePhotosFromPublishedCollection({}, { photoID },
+            function() acknowledged = acknowledged + 1 end, here.localIdentifier)
+        assert(acknowledged == 1 and Assets.identifier(photo) == 'current')
+        assert(library.current and library.drifted, 'nothing is deleted without asking')
+    end
+    local function deleteHere(photoID)
+        provider.deletePublishedCollection({}, { remoteId = 'here-album',
+            publishedCollection = here, photoIds = { photoID } })
+        assert(library.current and library.drifted and Assets.identifier(photo) == 'current')
+    end
+
+    drift('drifted', 'current')
+    remove('drifted')
+    assert(catalog.leftoverCopies == 'drifted', tostring(catalog.leftoverCopies))
+    drift('drifted', 'current')
+    deleteHere('drifted')
+    assert(catalog.leftoverCopies == 'drifted', tostring(catalog.leftoverCopies))
+
+    -- Not when it is the photo's own copy, or when another collection or photo names it too.
+    drift('current', 'drifted')
+    remove('current')
+    assert(catalog.leftoverCopies == nil, tostring(catalog.leftoverCopies))
+    drift('drifted', 'drifted')
+    remove('drifted')
+    assert(catalog.leftoverCopies == nil, tostring(catalog.leftoverCopies))
+    drift('drifted', 'current',
+        newCollection('Beside', { newPublishedPhoto(newPhoto('drifted'), 'drifted') }, 'beside-album'))
+    deleteHere('drifted')
+    assert(catalog.leftoverCopies == nil, tostring(catalog.leftoverCopies))
+
+    -- And it goes with the next copy a publish replaces, once the collection no longer names it.
+    drift('drifted', 'current')
+    remove('drifted')
+    local left = catalog.leftoverCopies
+    newCatalog({ there })
+    catalog.leftoverCopies = left
+    there:getPublishedPhotos()[1].edited = true
+    assert(not publish(there, { photo })[1].failure and not library.current)
+    assert(not library.drifted and catalog.leftoverCopies == nil, tostring(catalog.leftoverCopies))
+end
+print('PASS: a copy only the collection named is written down when a photo leaves it')
+
+-- Everything above ran with this being watched for.
+assert(#badYields == 0, 'inside a plain pcall: ' .. table.concat(badYields, ', '))
+print('PASS: nothing that can yield is called inside a plain pcall')

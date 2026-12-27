@@ -19,6 +19,27 @@ struct CollectionTests {
         return url
     }
 
+    // MARK: - Titles
+
+    /// An album renamed in Photos takes its collection's name back. One that cannot be renamed,
+    /// or whose rename fails, is still the album to publish into, so nothing is thrown.
+    @Test func titleIsPutBackWithoutFailingThePublish() async {
+        var renames = 0
+        await AlbumTitle.enforce("Trip", current: "Trip", renamable: true) { renames += 1 }
+        #expect(renames == 0)
+        await AlbumTitle.enforce("Trip", current: "Holiday", renamable: false) { renames += 1 }
+        #expect(renames == 0)
+        await AlbumTitle.enforce("Trip", current: "Holiday", renamable: true) { renames += 1 }
+        await AlbumTitle.enforce("Trip", current: nil, renamable: true) { renames += 1 }
+        #expect(renames == 2)
+        await AlbumTitle.enforce("Trip", current: "Holiday", renamable: true) {
+            renames += 1
+            throw PhotoKitError.renameCollectionFailed(
+                identifier: "alb-1", name: "Trip", reason: "refused")
+        }
+        #expect(renames == 3)
+    }
+
     // MARK: - Manifest parsing
 
     @Test func parseAlbumBlock() throws {

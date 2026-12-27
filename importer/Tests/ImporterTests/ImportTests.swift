@@ -157,6 +157,33 @@ struct ImportTests {
         #expect(try IdentifierFile.read(log.path) == ["new-id/L0/001"])
     }
 
+    /// The album comes first, before anything that could stop the batch. Without it the plugin
+    /// never learns which album a failed batch made, and the next publish makes another.
+    @Test(arguments: [nil, "recorded/L0/040"])
+    func journalsTheAlbumBeforeTheImports(recorded: String?) async throws {
+        let directory = FileManager.default.temporaryDirectory
+        let tmp = directory.appendingPathComponent("test-\(UUID()).jpg")
+        let log = directory.appendingPathComponent("journal-\(UUID())")
+        try Data([0xFF, 0xD8]).write(to: tmp)
+        defer {
+            try? FileManager.default.removeItem(at: tmp)
+            try? FileManager.default.removeItem(at: log)
+        }
+
+        let mock = MockPhotoLibrary()
+        mock.importPhotoReturn = "new-id/L0/001"
+        if let recorded { mock.collectionTitles[recorded] = "Trip" }
+        let manifest = Manifest(
+            album: ManifestAlbum(identifier: recorded, name: "Trip"),
+            photos: [ManifestPhoto(id: "1", path: tmp.path)])
+        let xml = await ImportCommand().executeBatchImport(
+            photoKit: mock, manifest: manifest, journal: ImportJournal(path: log.path))
+        let album = try #require(try XMLDocument(xmlString: xml)
+            .nodes(forXPath: "/batchImportResult/album/identifier").first?.stringValue)
+        #expect(recorded == nil || album == recorded)
+        #expect(try IdentifierFile.read(log.path) == ["album \(album)", "new-id/L0/001"])
+    }
+
     /// An asset is journaled the moment it exists. Left until the import returned, it would
     /// go unlisted if the helper died while waiting for Photos to make it queryable.
     @Test func journalsAnAssetBeforeTheImportReturns() async throws {

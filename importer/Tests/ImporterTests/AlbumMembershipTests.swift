@@ -90,7 +90,9 @@ struct AlbumMembershipTests {
         let mock = MockPhotoLibrary()
         mock.albumContents["alb-1"] = ["a", "b"]
 
-        try await AlbumSync.apply(photoKit: mock, identifier: "alb-1", assets: ["a", "c"])
+        let missing = try await AlbumSync.apply(
+            photoKit: mock, identifier: "alb-1", assets: ["a", "c"])
+        #expect(missing.isEmpty)
 
         #expect(await mock.assetIdentifiers(inAlbum: "alb-1") == ["a", "c"])
         #expect(mock.addAssetCalls.map(\.0) == ["c"])
@@ -103,11 +105,15 @@ struct AlbumMembershipTests {
         mock.albumContents["alb-1"] = ["a", "surplus"]
         mock.existingAssets = ["a", "live"]
 
-        try await AlbumSync.apply(
-            photoKit: mock, identifier: "alb-1", assets: ["a", "deleted", "live"])
+        let missing = try await AlbumSync.apply(
+            photoKit: mock, identifier: "alb-1",
+            assets: ["a", "deleted/L0/001", "live"])
+
+        // Named as it was given, which is what the plugin looks it up by.
+        #expect(missing == ["deleted/L0/001"])
 
         #expect(await mock.assetIdentifiers(inAlbum: "alb-1") == ["a", "live"])
-        #expect(mock.addAssetCalls.map(\.0) == ["deleted", "live"])
+        #expect(mock.addAssetCalls.map(\.0) == ["deleted/L0/001", "live"])
     }
 
     /// An album deleted in Photos has to be reported, so the plugin knows to make another. An

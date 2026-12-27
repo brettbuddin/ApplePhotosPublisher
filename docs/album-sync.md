@@ -54,7 +54,7 @@ doubles as the repair path for drift after the user edits an album in Photos.
 | --- | --- | --- |
 | Published collection | User album (`PHAssetCollectionTypeAlbum` / `AlbumRegular`) | collection `remoteId` |
 | Default collection | nothing; the photo is in the library, unfiled | n/a |
-| Photo | Asset | `photosLocalIdentifier` on the photo |
+| Photo | Asset | `photosLocalIdentifier` on the photo, with its owner in `photosAssetOwner` |
 | Published photo | the same asset | published photo `remoteId`, kept in step |
 
 Album and folder identifiers are PhotoKit `localIdentifier` values. They are recorded with
@@ -98,10 +98,16 @@ What follows from keying on the photo instead:
   it in `missing`, and that says nothing about where the asset is: deleted by hand, or in
   another library, where every recorded copy would otherwise be forgotten. So a copy named
   there stays recorded and is asked for again. One deleted by hand stays on the list for good.
+  A copy only one collection names, because that collection had drifted onto it, goes on the
+  list too when the photo leaves that collection and stays in others. It is not deleted there
+  and then, since removing such a photo otherwise needs no dialog.
   That is harmless: Photos does not prompt about an asset it does not have.
 - Failed batches. The helper lists each asset in a journal file as it is imported, because its
   results only appear once the batch is done. If it fails partway, the journaled assets are
-  deleted like superseded ones, and the next publish imports the whole batch again. The plugin
+  deleted like superseded ones, and the next publish imports the whole batch again. The journal
+  starts with the album, which is made before anything is imported. The plugin records it on the
+  collection as it would after a successful batch, so the next publish uses that album and does
+  not make a second one with the same name. The plugin
   takes the journal away when it stops waiting for the helper. A helper still running then,
   which happens only when the plugin has lost track of it, finds the journal gone before its
   next photo and stops there. The photo it was on still lands, unreported.
@@ -116,8 +122,27 @@ What follows from keying on the photo instead:
   identifier lives on the photo, and the helper only ever works on the system photo library, so
   two services really are two views of the same place.
 
-An asset two photos publish is never deleted, which is what keeps a virtual copy from taking
-its master's asset with it.
+An asset two photos publish is never deleted.
+
+### Virtual copies
+
+Lightroom copies a photo's plugin metadata onto a virtual copy of it, `photosLocalIdentifier`
+included. The copy has no asset until it is published itself, and taking the master's for its
+own would give the copy the master's albums and then delete the master's asset. The rule above
+does not prevent that when the master was only exported, since no collection names its asset.
+
+So the photo an identifier was recorded for is recorded with it, as its UUID in
+`photosAssetOwner`. A master and its copy have different UUIDs, and an identifier with another
+photo's UUID does not count. The copy is published as a photo of its own.
+
+Identifiers recorded before the owner was kept have none. `Albums.assetOf` takes one for the
+photo's own when a collection publishes the photo as that asset, or when the photo is not a
+virtual copy and has none. Otherwise it is ignored: the photo gets a new asset on its next
+publish and the old one stays in Photos. That is one possible duplicate, in place of possibly
+deleting another photo's asset.
+
+Nothing goes through the catalog adding owners. A photo gets one when its asset next changes.
+Writing to every published photo could have Lightroom ask for all of them to be published again.
 
 ### The one case that needs two publishes
 
@@ -148,10 +173,31 @@ imports the batch and sets membership in one invocation.
 4. Build the manifest with the album block and the photo list.
 5. On success, call `exportSession:recordRemoteCollectionId(album.identifier)` and
    `recordRemoteCollectionUrl('photos:albums?albumUuid=' .. uuid)`.
-6. Write the catalog: the asset onto each photo, the new identifier out to the other
-   collections, then delete the superseded assets. One transaction each, and none of them able
-   to abort the publish, because stopping before the deletes leaves duplicates in Photos with
-   nothing left to remember them by. Deletes that were refused or failed are recorded.
+6. Write the asset onto each photo, then tell Lightroom each photo is published, which puts
+   the asset on the collection. If the photos cannot be written, the batch has failed: every
+   photo is reported as failed, the new assets are deleted and the ones they would have
+   replaced stay.
+7. Write the new identifier out to the other collections, then delete the superseded assets.
+   Neither is able to abort the publish, because stopping before the deletes leaves duplicates
+   in Photos with nothing left to remember them by. Deletes that were refused or failed are
+   recorded.
+
+### Catalog writes
+
+Only one thing can write to the catalog at a time. Without a timeout, Lightroom raises the
+moment something else is writing. With one it waits, and when the wait runs out it returns
+`aborted` and skips the write without raising. `lib/Catalog.lua` waits 30 seconds and raises in
+either case, so a write that did not happen is never taken for one that did. Each write is one
+transaction for the whole batch.
+
+The photo is written before the collection because only that order can be repaired. A
+collection naming an asset its photo does not would have the next publish take the older asset
+for the photo's own and delete the newer one. A photo ahead of its collection, which is what
+being stopped between the two leaves, is put right by the next publish or reconcile.
+
+Reconcile reports a write that fails against the collection it was for and goes on to the next.
+If that write was recording a new album, nothing knows of the album, so the message asks the
+user to delete it.
 
 ### Lifecycle callbacks to implement
 
@@ -279,15 +325,16 @@ Moving a collection in Photos does not change its `localIdentifier`, which is wh
 records, so the linkage survives. The probe confirmed this rather than assuming it: it moved
 an album into a folder and back out, re-fetching it by the same identifier each time.
 
-### Album titles drift one way
+### Album titles follow the collection
 
-`ensureAlbum` finds an album by its recorded identifier and uses it as it is, without checking
-that its title still matches the collection. So a rename in Lightroom reaches Photos, but a
-rename in Photos is never corrected, and for the default collection there is no Lightroom-side
-rename available at all.
+`ensureAlbum` finds an album by its recorded identifier, and gives it the collection's name if
+its title is another. So a rename in Lightroom reaches Photos at once, and a rename in Photos
+lasts until the next publish to that collection. Renames are silent, so this costs nothing to
+do each time. The price is overriding a rename the user made in Photos deliberately.
 
-Enforcing the title on every publish would make Lightroom authoritative and is cheap, since
-renames are silent. The cost is overriding a rename the user made in Photos deliberately.
+A rename that Photos does not allow, or that fails, is a warning in the log and nothing more.
+The album is the right one whatever it is called, and it is tried again on the next publish.
+Reconciling does not look at the title.
 
 ### Deleting a collection costs a dialog
 
@@ -389,10 +436,11 @@ recognize     <assetId>...
 `folder move` takes an album as readily as a folder, since reparenting is the same operation
 either way.
 
-`album sync` is the reconcile path: it sets membership to exactly the assets listed.
+`album sync` is the reconcile path: it sets membership to exactly the assets listed, and names
+in `<missing>` the ones Photos does not have.
 
 `recognize` changes nothing. It reports whether Photos holds at least half of the photos named,
-which is how reconcile tells the library it publishes to from another one.
+which is how the plugin tells the library it publishes to from another one.
 
 Removal needs at most two launches: `album remove` for the memberships, then the existing
 `delete` for orphaned assets. Only the second prompts.
@@ -439,8 +487,33 @@ album back. Otherwise reconcile fails for that collection and the run stops, sin
 would be the same for every collection after it. The message covers both causes: a different
 library, or photos deleted in Photos.
 
-A run with no album to make again never asks. Publishing does not make this check either. It
-still makes a missing album again, as described above.
+A run with no album to make again asks only when most of a collection's photos are missing.
+
+Publishing, removing photos and deleting a collection make the same check, each time and before
+anything else. There, taking "Photos does not have it" for "it was deleted" would do harm:
+
+- A publish would import new copies, record them and count the old ones as deleted, while the
+  real ones stayed in the other library with nothing naming them.
+- A removal would be acknowledged, and so would a deleted collection, with the photos and the
+  album still in the other library.
+
+When the library is not recognized the user is asked. Cancel changes nothing: a publish stops
+before rendering, a removal acknowledges no photo so that Lightroom keeps them for another try,
+and deleting a collection fails, which has Lightroom offer to put it back. Going ahead is
+possible because a library the user has emptied looks the same and could otherwise never be
+published to again.
+
+It costs one more launch of the helper, about half a second. `recognize` is a command of its own
+and not part of the others, since the library cannot sensibly change in between. A check that
+fails for any other reason stops nothing, because the command after it needs the same helper and
+the same access and reports the problem itself. With nothing published yet there is nothing to
+check and no launch. A rename does not check: there is no album to rename in the other library,
+and the real one gets the collection's name the next time it is published.
+
+Local identifiers belong to the library on one Mac. The same iCloud library on a new Mac gives
+every photo another one, so it is not recognized, and the question comes up on each publish until
+half of the sample has been published from there. Recording cloud identifiers as well would fix
+that, and is a separate piece of work.
 
 Reconcile is the repair for identifiers as well as membership. It sets the album to the assets
 its photos have, points every collection that drifted at the asset its photo holds, adopts a
@@ -454,7 +527,35 @@ the library with nothing able to find it again. It happens after the album is ri
 failure up to that point leaves every asset something can still be pointed back at.
 
 Reconcile also carries on past a photo Lightroom claims that Photos no longer has, rather than
-abandoning the rest of the album after having already removed its surplus.
+abandoning the rest of the album after having already removed its surplus. What happens to that
+photo depends on whether a collection still names another copy of it:
+
+- When one does, that copy is the only one there is, and the only record of the photo's albums
+  and favorite status. Reconcile asks for it in the album in place of the missing one, which
+  also finds out whether Photos has it. If so the photo takes it, and so does every collection
+  that named the missing one. Nothing of that photo's is deleted.
+- When none does, the catalog keeps the identifiers it has. They lead nowhere, and clearing
+  them would gain nothing.
+
+Either way the photo is marked to republish in every collection publishing it, because what
+Photos has is an older version or nothing. The next publish imports the current one, restores
+albums and favorite status from the older copy if there is one, and then deletes that copy. The
+summary counts these photos once each, however many collections publish them. The marks are the
+first of the catalog writes: a photo pointed at an older copy without one would look up to date.
+
+An album being there does not prove this is the right library, since one publish made while
+Photos was on another leaves an album in it. So when more than half of a collection's photos are
+missing, reconcile makes the library check above before it marks any, and stops if that fails.
+
+A photo hidden in Photos looks the same as a deleted one. PhotoKit does not return hidden photos
+by default. So reconcile marks it too, and publishing it again adds a second copy that is not
+hidden.
+
+Republishing one does the same, so hidden status is not carried over the way favorite status is.
+`PHFetchOptions.includeHiddenAssets` asks for hidden photos, but Photos locks its Hidden album
+unless the user turns that off, and an asset left out for that reason cannot be told from one
+that was deleted. The plugin could neither carry the status reliably nor report that it had not,
+so the README says what happens instead.
 
 ## Measured on macOS 27.3
 
@@ -517,9 +618,8 @@ album selected, confirmed by eye because no API reports it back. So
 ### Settled in the panel
 
 The built-in default collection cannot be renamed. Lightroom enforces that itself, so the
-`Apple Photos` album keeps its name unless it is renamed in Photos, which nothing in
-Lightroom will ever undo. See
-[Album titles drift one way](#album-titles-drift-one-way).
+panel entry stays `Apple Photos`. It has no album, so there is no title to keep. See
+[Album titles follow the collection](#album-titles-follow-the-collection).
 
 ## Work breakdown
 
@@ -581,6 +681,10 @@ Manual scenarios against a real library:
 - Delete the album in Photos, then rename its collection and remove a photo that another
   collection publishes, and confirm neither is refused.
 - Edit an album in Photos and run reconcile.
+- Switch Photos to another library, try a publish, a removal and deleting a collection, cancel
+  each time, switch back and confirm nothing has changed.
+- Delete a published photo in Photos and run reconcile, and confirm the summary counts it, it asks
+  to be republished, and publishing puts it back in the album once.
 - Run reconcile with the built-in `Apple Photos` collection selected and confirm it says there
   is nothing to reconcile rather than counting it as an album it updated.
 - Upgrade an established catalog and confirm reconcile backfills the existing album.

@@ -16,6 +16,7 @@ local LrXml = import 'LrXml'
 
 local pluginLoad = require 'PluginModuleLoader'
 local Shell = pluginLoad 'lib/Shell'
+local Trace = pluginLoad 'lib/Trace'
 local XML = pluginLoad 'lib/XML'
 
 local logger = pluginLoad 'lib/Logger'
@@ -166,6 +167,16 @@ local function getAppPath()
     return LrPathUtils.child(binDir, 'Apple Photos Publisher for Lightroom Classic.app')
 end
 
+--- Launch the helper. Takes and returns what `Shell.executeAppWithOutput` does.
+local function launch(appPath, arguments)
+    local finish = Trace.start('helper', { arguments = arguments })
+    local launchStatus, output, diagnostics, termination =
+        Shell.executeAppWithOutput(appPath, arguments)
+    -- What it wrote is in the log already.
+    finish({ launchStatus = launchStatus, termination = termination })
+    return launchStatus, output, diagnostics, termination
+end
+
 --- Write an identifier tag only when there is one, since an empty value would read as a
 --- real identifier on the other side rather than "never published".
 local function optionalTag(builder, name, value)
@@ -252,6 +263,7 @@ local function withAssetsFile(arguments, identifiers, run)
             errorMessage = 'Failed to write the list of photos: ' .. err,
         }
     end
+    Trace.log('helper.assets', { command = arguments, identifiers = identifiers })
     table.insert(arguments, '--assets-from')
     table.insert(arguments, path)
     -- The file goes whether or not the helper could be run. LrTasks.pcall because launching
@@ -264,20 +276,26 @@ local function withAssetsFile(arguments, identifiers, run)
     return result
 end
 
---- Read and remove the helper's list of what it imported.
---- @return table Array of Photos local identifiers
+--- Read and remove the helper's list of what it put in Photos.
+--- @return table {album, assets}: the album the batch went into, or nil when it had none or the
+---     helper never got that far, and an array of the assets it imported
 local function takeJournal(path)
-    local identifiers = {}
+    local journal = { assets = {} }
     local file = io.open(path, 'r')
     if file then
         -- Whole lines only: a helper that died writing one leaves it without its newline.
-        for identifier in file:read('*a'):gmatch('([^\n]+)\n') do
-            table.insert(identifiers, identifier)
+        for line in file:read('*a'):gmatch('([^\n]+)\n') do
+            local album = line:match('^album (.+)$')
+            if album then
+                journal.album = album
+            else
+                table.insert(journal.assets, line)
+            end
         end
         file:close()
         LrFileUtils.delete(path)
     end
-    return identifiers
+    return journal
 end
 
 --- Import multiple photos into Apple Photos in a single batch.
@@ -295,7 +313,8 @@ end
 ---     is left out for a reused photo, which has no rendered file.
 --- @param album table|nil {identifier, name} album to file the batch into
 --- @return table Result table with status, results keyed by id, album, or errorCode/errorMessage.
----     An error also has stranded, the assets the helper imported before it failed.
+---     An error also has stranded, the assets the helper imported before it failed, and still
+---     has album when the helper had got as far as finding or making one.
 function M.importPhotos(photos, album)
     if #photos == 0 and not album then
         return {
@@ -315,23 +334,28 @@ function M.importPhotos(photos, album)
     end
     logger:info('Written manifest to: ' .. manifestPath)
     logger:info('Manifest contains ' .. #photos .. ' photos')
+    Trace.log('helper.album', album or {})
+    for _, photo in ipairs(photos) do
+        Trace.log('helper.photo', photo)
+    end
 
     local journalPath = manifestPath .. '.journal'
     local appPath = getAppPath()
     logger:info('Launching batch import via Launch Services: ' .. appPath)
     -- LrTasks.pcall, so that the manifest and the journal go even if the launch raises.
     local ok, launchStatus, output, diagnostics, termination = LrTasks.pcall(
-        Shell.executeAppWithOutput, appPath,
+        launch, appPath,
         { 'import', '--manifest', manifestPath, '--journal', journalPath })
     LrFileUtils.delete(manifestPath)
     -- Read once, here. Taking it away is also what tells a helper the launcher lost track
     -- of, and which is still running, to stop after the photo it is on.
     local journal = takeJournal(journalPath)
+    Trace.log('helper.journal', { album = journal.album, identifiers = journal.assets })
     if not ok then
         -- Nobody is handed these now, so the log is the only record of them.
-        if #journal > 0 then
+        if #journal.assets > 0 then
             logger:error('Launching the helper raised after it had imported '
-                .. table.concat(journal, ' ') .. ', which are left in Photos')
+                .. table.concat(journal.assets, ' ') .. ', which are left in Photos')
         end
         error(launchStatus, 0)
     end
@@ -345,7 +369,13 @@ function M.importPhotos(photos, album)
     local result = XML.parseBatchImportResult(output or '')
     checkProcessResult(result, launchStatus, output, diagnostics, termination)
     if result.status ~= STATUS_SUCCESS then
-        result.stranded = journal
+        result.stranded = journal.assets
+        if journal.album and not result.album then
+            result.album = {
+                identifier = journal.album,
+                created = journal.album ~= album.identifier,
+            }
+        end
     end
     return result
 end
@@ -370,8 +400,7 @@ function M.deletePhotos(identifiers)
     logger:info('Launching delete via Launch Services: ' .. appPath)
 
     return withAssetsFile({ 'delete' }, identifiers, function(arguments)
-        local launchStatus, output, diagnostics, termination =
-            Shell.executeAppWithOutput(appPath, arguments)
+        local launchStatus, output, diagnostics, termination = launch(appPath, arguments)
         if diagnostics and diagnostics ~= '' then
             logger:info('Delete diagnostics:\n' .. diagnostics)
         end
@@ -398,7 +427,7 @@ local function runCollectionCommand(label, arguments)
     local appPath = getAppPath()
     logger:info('Launching ' .. label .. ' via Launch Services: ' .. appPath)
 
-    local launchStatus, output, diagnostics, termination = Shell.executeAppWithOutput(appPath, arguments)
+    local launchStatus, output, diagnostics, termination = launch(appPath, arguments)
     if diagnostics and diagnostics ~= '' then
         logger:info(label .. ' diagnostics:\n' .. diagnostics)
     end
@@ -454,6 +483,7 @@ end
 --- Set an album's photos to exactly the given set.
 --- The repair path for an album that was edited in Photos, and the backfill for one created
 --- for a collection whose photos were published before album sync existed.
+--- @return table Result table, with `missing`, the assets Photos does not have, on success
 function M.syncAlbum(identifier, assetIdentifiers)
     return withAssetsFile({ 'album', 'sync', '--identifier', identifier }, assetIdentifiers,
         function(arguments) return runCollectionCommand('album sync', arguments) end)

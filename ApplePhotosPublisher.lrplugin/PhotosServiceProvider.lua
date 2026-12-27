@@ -13,9 +13,11 @@ local LrTasks = import 'LrTasks'
 local pluginLoad = require 'PluginModuleLoader'
 local Albums = pluginLoad 'lib/Albums'
 local Assets = pluginLoad 'lib/Assets'
+local Diagnostics = pluginLoad 'lib/Diagnostics'
 local Importer = pluginLoad 'lib/Importer'
 local Leftovers = pluginLoad 'lib/Leftovers'
 local Shell = pluginLoad 'lib/Shell'
+local Trace = pluginLoad 'lib/Trace'
 local logger = pluginLoad 'lib/Logger'
 
 --- Title of the dialog shown when Photos library access is missing.
@@ -80,6 +82,34 @@ local function tryBookkeeping(what, fn, ...)
         return nil
     end
     return value
+end
+
+--- Whether to go ahead, which is asked only when Photos does not look like the library that
+--- was published to.
+---
+--- Asked and not refused outright, because a library the user has emptied looks the same, and
+--- so does an iCloud library on a new Mac, where every photo has a new identifier. Neither
+--- could be published to again.
+---
+--- A check that could not be made does not stop anything. What comes next needs the same
+--- helper and the same access, and reports what is wrong with them itself.
+---
+--- @param index table An index from `Albums.buildIndex`
+--- @param verb string The button that goes ahead, such as 'Publish Anyway'
+--- @param consequence string What going ahead does if this is the wrong library
+--- @return boolean
+local function libraryAccepted(index, verb, consequence)
+    if not Importer.isLibraryUnrecognized(Albums.recognizeLibrary(index)) then
+        return true
+    end
+    local accepted = LrDialogs.confirm('Is Photos using the right library?',
+        'Photos has few of the photos Lightroom has published. That usually means it is using a '
+        .. 'different library. If it is, cancel, switch Photos back and try again.\n\n'
+        .. consequence .. ' Go ahead only if you deleted those photos in Photos, or if this is '
+        .. 'a new Mac.', verb) == 'ok'
+    logger:info('Photos does not look like the library that was published to, and the user chose '
+        .. (accepted and 'to go ahead' or 'to stop'))
+    return accepted
 end
 
 --- A list of identifiers that keeps its order and refuses duplicates.
@@ -280,9 +310,10 @@ end
 --- The batch carries its album, so the helper creates the album, imports the photos and
 --- sets their membership within the single launch publishing already costs.
 ---
---- Nothing is written to the catalog here. Every photo's outcome is collected instead and
---- applied afterwards in one transaction each, which keeps a large republish to a single
---- undo entry rather than one per photo.
+--- Nothing is written to the catalog here, and Lightroom is not told that any photo is
+--- published. Every photo's outcome is collected instead and applied afterwards in one
+--- transaction each, which keeps a large republish to a single undo entry rather than one per
+--- photo.
 ---
 --- @param progressScope LrProgressScope Active progress scope for cancellation and status
 --- @param renditionPhotos table Array of {rendition, photo, path, previousIdentifier, reuseIdentifier}
@@ -331,14 +362,26 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
             or (context.album and context.album.identifier))
         for _, rp in ipairs(renditionPhotos) do
             local result = batchResult.results[rp.id]
+            if result and result.status == Importer.STATUS_SUCCESS
+                and (result.localIdentifier or '') == '' then
+                -- Taken as it is, every copy the plugin knows of would be one the photo no
+                -- longer has, and all of them would be deleted.
+                result = {
+                    status = Importer.STATUS_ERROR,
+                    errorMessage = 'Photos imported this photo without saying which copy it is. '
+                        .. 'There may be an extra copy of it in Photos.',
+                }
+            end
 
-            if result and result.status == 'success' then
-                rp.rendition:recordPublishedPhotoId(result.localIdentifier)
-                rp.rendition:recordPublishedPhotoUrl(result.url)
-
+            if result and result.status == Importer.STATUS_SUCCESS then
                 -- The photo now has this asset, whatever any collection thinks.
-                table.insert(outcome.updates,
-                    { photo = rp.photo, identifier = result.localIdentifier })
+                table.insert(outcome.updates, {
+                    photo = rp.photo,
+                    identifier = result.localIdentifier,
+                    url = result.url,
+                    rendition = rp.rendition,
+                    reused = result.reused,
+                })
 
                 -- Everything else the plugin held for this photo is a leftover: the version
                 -- just replaced, and any copy a collection had drifted onto.
@@ -441,6 +484,43 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
     return outcome, batchResult.album
 end
 
+--- Record the assets a batch came to, on the photos and then on the collection.
+---
+--- In that order, because only the photo's half can be refused. A collection naming an asset
+--- its photo does not would have the next publish take the older one for the photo's own, and
+--- delete the newer. The other way round is what `Albums.staleEntries` looks for and repairs.
+---
+--- When the photos cannot be written, the batch is turned into one that failed: Lightroom is
+--- told so for every photo, the new copies are the ones to delete, and the copies they would
+--- have replaced stay. The catalog is as it was, so the next publish starts clean.
+---
+--- @param catalog LrCatalog The active catalog
+--- @param outcome table The outcome of the batch import, changed in place when it fails
+local function recordAssets(catalog, outcome)
+    local ok, err = LrTasks.pcall(Assets.record, catalog, outcome.updates)
+    if ok then
+        for _, update in ipairs(outcome.updates) do
+            update.rendition:recordPublishedPhotoId(update.identifier)
+            update.rendition:recordPublishedPhotoUrl(update.url)
+        end
+        return
+    end
+
+    logger:error('Could not record the assets on the photos, so none of them count as '
+        .. 'published: ' .. tostring(err))
+    outcome.superseded = {}
+    for _, update in ipairs(outcome.updates) do
+        update.rendition:uploadFailed('The photo could not be recorded as published. '
+            .. tostring(err))
+        -- A reused asset was in Photos before this and is still the photo's own.
+        if not update.reused then
+            table.insert(outcome.superseded, update.identifier)
+        end
+    end
+    outcome.repoints = {}
+    outcome.incomplete = {}
+end
+
 --- Say which photos are missing from an album or lost their favorite status.
 ---
 --- The photos themselves are published, so this is not a failure Lightroom can show against
@@ -525,6 +605,24 @@ function provider.processRenderedPhotos(functionContext, exportContext)
         logger:error('Found no published collections to index, so other collections cannot '
             .. 'be kept in step with this publish')
     end
+    Trace.log('publish', function()
+        return {
+            collection = localCollectionId,
+            name = collection and collection:getName(),
+            default = collection and Albums.isDefaultCollection(collection),
+            album = collection and collection:getRemoteId(),
+            photos = nPhotos,
+            leftovers = Leftovers.list(catalog),
+        }
+    end)
+
+    -- Before anything is rendered. A photo is published once its identifier is recorded, so
+    -- stopping here leaves all of them as they were.
+    if not libraryAccepted(index, 'Publish Anyway', 'Publishing to a different library imports '
+            .. 'these photos there, and leaves the copies in the other one with nothing to '
+            .. 'replace or delete them.') then
+        LrErrors.throwCanceled()
+    end
 
     -- Decide reuse before rendering begins, since skipRender is only honored until then.
     -- A photo whose asset is already current keeps it: re-importing would cost a render, an
@@ -534,14 +632,23 @@ function provider.processRenderedPhotos(functionContext, exportContext)
     -- Export has no collection to ask and no album to file into, so it always imports.
     local reuseByPhoto = {}
     if collection then
+        local photos = {}
         for _, rendition in exportContext.exportSession:renditions() do
             local photo = rendition.photo
+            table.insert(photos, photo)
             local identifier = Albums.lastKnownAsset(index, photo)
             if identifier and Albums.assetIsCurrent(index, photo) then
                 reuseByPhoto[photo.localIdentifier] = identifier
                 rendition:skipRender()
             end
         end
+        Diagnostics.tracePhotos('publish.photo', catalog, index, photos, function(photo)
+            return {
+                collection = localCollectionId,
+                lastKnown = Albums.lastKnownAsset(index, photo),
+                reuse = reuseByPhoto[photo.localIdentifier] ~= nil,
+            }
+        end)
     end
 
     -- Render Exports
@@ -581,6 +688,9 @@ function provider.processRenderedPhotos(functionContext, exportContext)
             end
         end
     end
+    Trace.log('publish.rendered', function()
+        return { ready = #renditions, of = nPhotos, canceled = progressScope:isCanceled() }
+    end)
     if #renditions == 0 or progressScope:isCanceled() then
         return
     end
@@ -593,7 +703,8 @@ function provider.processRenderedPhotos(functionContext, exportContext)
     })
 
     -- Record where Photos put things, so the next publish finds the same album rather than
-    -- building another one beside it.
+    -- building another one beside it. A batch that failed can have made one too, and Lightroom
+    -- takes it whatever became of the photos.
     if album and album.identifier then
         exportContext.exportSession:recordRemoteCollectionId(album.identifier)
         local uuid = Albums.albumUuid(album.identifier)
@@ -612,8 +723,7 @@ function provider.processRenderedPhotos(functionContext, exportContext)
     -- The catalog writes, each in one transaction, and each unable to take the publish down
     -- with it. Identifiers go out to the other collections before the assets they were
     -- holding are deleted.
-    local recorded = tryBookkeeping('record the assets on the photos',
-        Assets.record, catalog, outcome.updates)
+    recordAssets(catalog, outcome)
     if #outcome.forget > 0 then
         tryBookkeeping('forget assets that are no longer in Photos',
             Assets.forget, catalog, outcome.forget)
@@ -629,14 +739,7 @@ function provider.processRenderedPhotos(functionContext, exportContext)
         end
     end
 
-    if recorded then
-        deleteOldVersions(progressScope, catalog, index, outcome.superseded)
-    elseif #outcome.superseded > 0 then
-        -- Deleting them now would take away the only assets the catalog can still name.
-        -- Duplicates in Photos are recoverable; that is not.
-        logger:error('Keeping ' .. #outcome.superseded
-            .. ' replaced assets, since their photos could not be updated')
-    end
+    deleteOldVersions(progressScope, catalog, index, outcome.superseded)
     reportIncomplete(outcome)
 
     progressScope:done()
@@ -676,20 +779,43 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
         albumIdentifier = collection:getRemoteId()
     end
 
+    Trace.log('removal', {
+        collection = localCollectionID,
+        album = albumIdentifier,
+        photos = #photoIDs,
+    })
+    --- Tell Lightroom that a photo is dealt with.
+    local function acknowledge(photoID)
+        Trace.log('removal.done', { collection = localCollectionID, photoID = photoID })
+        deletedCallback(photoID)
+    end
+
+    if not libraryAccepted(index, 'Remove Anyway', 'Removing these photos now takes them out of '
+            .. 'Lightroom\'s collection, and leaves them in the other library with nothing to '
+            .. 'delete them.') then
+        -- None were passed to deletedCallback, so Lightroom keeps them for another try.
+        return
+    end
+
     local removals = newIdentifierList()
     local deletions = newIdentifierList()
     local forget = {}
     local leaveAlbum = {}
+    local stranded = {}
     local deleteAsset = {}
 
     for _, photoID in ipairs(photoIDs) do
+        Diagnostics.traceNamed('removal.photo', catalog, index, localCollectionID, photoID)
         local photo = Albums.photoFor(index, photoID)
         if photo and Albums.isPublishedElsewhere(index, photo, localCollectionID) then
             -- Both identifiers are offered: the album may hold the one this collection was
             -- naming as well as the one the photo has.
             addIdentifier(removals, photoID)
-            addIdentifier(removals, Assets.identifier(photo))
+            addIdentifier(removals, Albums.assetOf(index, photo))
             table.insert(leaveAlbum, photoID)
+            if Albums.isOnlyNamedBy(index, photo, photoID, localCollectionID) then
+                table.insert(stranded, photoID)
+            end
         else
             if photo then
                 for _, remoteId in ipairs(Albums.supersededAssets(index, photo, nil)) do
@@ -724,9 +850,10 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
                 LrErrors.throwUserError(message)
             end
         end
+        Leftovers.keep(catalog, stranded)
         -- Nothing to remove them from when there is no album, so acknowledge and move on.
         for _, photoID in ipairs(leaveAlbum) do
-            deletedCallback(photoID)
+            acknowledge(photoID)
         end
     end
 
@@ -737,7 +864,7 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
     if #deletions.order == 0 then
         -- The assets are already gone from Photos, so only Lightroom's side is left.
         for _, photoID in ipairs(deleteAsset) do
-            deletedCallback(photoID)
+            acknowledge(photoID)
         end
         return
     end
@@ -746,7 +873,7 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
     if deleteResult.status == Importer.STATUS_SUCCESS then
         tryBookkeeping('forget the deleted assets', Assets.forget, catalog, forget)
         for _, photoID in ipairs(deleteAsset) do
-            deletedCallback(photoID)
+            acknowledge(photoID)
         end
         logger:info('Deleted ' .. deleteResult.deletedCount .. ' photos')
     else
@@ -768,8 +895,11 @@ end
 --- @param publishSettings table Current publish settings
 --- @param info table Lifecycle info, including remoteId and the new name
 function provider.renamePublishedCollection(publishSettings, info)
-    if not info.remoteId or info.remoteId == '' then
-        -- Never published, so Photos has nothing under this name yet.
+    Diagnostics.traceInfo('collection.rename', info)
+    if info.isDefaultCollection or not info.remoteId or info.remoteId == '' then
+        -- Never published, so Photos has nothing under this name yet. The default collection
+        -- can carry an identifier from before it stopped having an album, and that album is
+        -- not the plugin's to rename any more.
         return
     end
 
@@ -801,11 +931,21 @@ end
 --- @param publishSettings table Current publish settings
 --- @param info table Lifecycle info, including remoteId
 function provider.deletePublishedCollection(publishSettings, info)
+    Diagnostics.traceInfo('collection.delete', info)
     local catalog = LrApplication.activeCatalog()
     local index = Albums.buildIndex(catalog)
 
-    -- A collection published before albums existed has photos in Photos but no album.
-    local hadAlbum = info.remoteId and info.remoteId ~= ''
+    -- A collection published before albums existed has photos in Photos but no album. The
+    -- default collection has none either, whatever identifier it still carries.
+    local hadAlbum = not info.isDefaultCollection and info.remoteId and info.remoteId ~= ''
+    if (hadAlbum or #(info.photoIds or {}) > 0) and not libraryAccepted(index, 'Delete Anyway',
+            'Deleting the collection now leaves its album and photos in the other library, with '
+            .. 'nothing to delete them.') then
+        failCollectionOperation({ status = Importer.STATUS_ERROR,
+            errorCode = 'LIBRARY_NOT_RECOGNIZED',
+            errorMessage = 'Nothing was deleted from Apple Photos.' },
+            'delete the album from Apple Photos')
+    end
     if hadAlbum then
         requireSuccess(Importer.deleteAlbum(info.remoteId),
             'delete the album from Apple Photos')
@@ -822,13 +962,18 @@ function provider.deletePublishedCollection(publishSettings, info)
     local localId = info.publishedCollection and info.publishedCollection.localIdentifier
     local deletions = newIdentifierList()
     local forget = {}
+    local stranded = {}
     local kept = 0
     for _, photoID in ipairs(info.photoIds) do
+        Diagnostics.traceNamed('collection.photo', catalog, index, localId, photoID)
         local photo = Albums.photoFor(index, photoID)
         if photo and Albums.isPublishedElsewhere(index, photo, localId) then
             -- Still published somewhere, so the asset stays and only loses this album,
             -- which deleting the album has already seen to.
             kept = kept + 1
+            if Albums.isOnlyNamedBy(index, photo, photoID, localId) then
+                table.insert(stranded, photoID)
+            end
         elseif photo then
             for _, remoteId in ipairs(Albums.supersededAssets(index, photo, nil)) do
                 addIdentifier(deletions, remoteId)
@@ -839,6 +984,7 @@ function provider.deletePublishedCollection(publishSettings, info)
         end
     end
 
+    Leftovers.keep(catalog, stranded)
     if #deletions.order == 0 then
         logger:info('Kept all ' .. kept .. ' photos, other collections publish them')
         return

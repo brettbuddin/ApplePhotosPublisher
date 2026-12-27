@@ -79,9 +79,27 @@ The helper uses the hardened runtime with the Photos Library entitlement in `imp
 
 ## Debugging
 
-Logs are written to `~/Library/Logs/Adobe/Lightroom/LrClassicLogs/ApplePhotosPublisher.log`.
+Logs are written to `~/Library/Logs/Adobe/Lightroom/LrClassicLogs/ApplePhotosPublisher.log`. When the plugin loads, which Lightroom has it do for every publish and menu command, and finds the log larger than 4 MB, it moves it to `ApplePhotosPublisher.old.log` in place of the one before and starts a new one.
 
 The Swift binary writes errors to stderr, which the Lua plugin captures and logs. Each monitored operation logs the helper PID, exit code or signal, and raw kernel wait status. For crashes before the startup handshake, look for `lrphotosimporter*.ips` in `~/Library/Logs/DiagnosticReports/`.
+
+### Extra detail in the log
+
+The log says what the plugin did. To see what it saw beforehand, turn on **Put extra detail in the log** in **File > Plug-in Manager**, under **Troubleshooting**. That adds lines at TRACE level, each a name followed by JSON, so `grep` can find them and a program can read them. It takes effect at once. While it is off, nothing is read from the catalog for it.
+
+| Lines | What they say |
+| --- | --- |
+| `publish`, `publish.photo` | The collection, and each photo before anything is done: its asset, the asset each collection names for it, whether it is a virtual copy and of what, and whether its asset is to be reused |
+| `helper.*` | What the helper was asked, how long it took and how it exited. What it answered is in the log either way |
+| `removal.*`, `collection.*` | What Lightroom passed, which photo each identifier was taken for and which photos Lightroom was told are dealt with |
+| `asset.*`, `repoint` | Each identifier about to change, from what to what |
+| `catalog.write.*` | Each write to the catalog, how long it took and what Lightroom answered. A start with no end is a write that raised |
+| `leftovers.delete` | The old copies about to be deleted |
+| `reconcile.*` | Each collection as Reconcile found it and what came of it |
+
+A publish and a reconcile can run at once and their lines mix, so go by the collection or photo a line names and not by the lines around it. Republishing 1,370 photos adds about 1.3 MB.
+
+**Library > Plug-in Extras > Save Apple Photos Publisher Diagnostics** writes one text file to the Desktop with everything the plugin has published as the catalog has it now, the photos that hold an identifier while no collection publishes them, up to 50 selected photos and the last 4 MB of each log. It works whether or not extra detail is on, and changes nothing. The file names collections, albums, photo files and Photos identifiers, and holds no image data.
 
 Check permission without importing or deleting photos (omit `--status-only` to request Full Access):
 
@@ -100,6 +118,8 @@ Test the Lua launch/capture behavior with `lua tests/launch-tests.lua`. These te
 Test the mapping between Lightroom's published photos and Photos assets with `lua tests/album-tests.lua`. These stand in for the SDK objects, so they need neither Lightroom nor Photos, and they cover the parts that decide which asset a photo has, which collections have to be told about a replacement and which assets are left over to delete.
 
 Test a whole publish, and which collections Reconcile acts on, with `lua tests/publish-tests.lua`. It runs the real publish and reconcile code against stand-ins for Lightroom, the helper and the Photos library.
+
+Test the plugin's log with `lua tests/log-tests.lua`, and the extra detail and the diagnostics file with `lua tests/trace-tests.lua`.
 
 Run `python3 tests/monitor-tests.py <path-to-lrphotoslauncher>` to test real Launch Services launches, exit codes, fatal signals, crashes after XML, startup failures, and repeated fast commands. The test builds a disposable app with the production handshake code and never accesses Photos. `swift test` also checks wait-status decoding and failure when the launcher never acknowledges.
 

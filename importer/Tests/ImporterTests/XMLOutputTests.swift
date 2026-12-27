@@ -118,6 +118,13 @@ struct XMLOutputTests {
         let plain = try parseCollectionResult(XMLOutput.collectionSuccess())
         #expect(plain.elements(forName: "status").first?.stringValue == "success")
         #expect(plain.elements(forName: "identifier").isEmpty)
+        #expect(plain.elements(forName: "missing").isEmpty)
+
+        let short = try parseCollectionResult(
+            XMLOutput.collectionSuccess(missing: ["a/L0/001", "b/L0/001"]))
+        #expect(short.elements(forName: "status").first?.stringValue == "success")
+        #expect(try short.nodes(forXPath: "missing/identifier").map(\.stringValue)
+            == ["a/L0/001", "b/L0/001"])
 
         let failed = try parseCollectionResult(
             XMLOutput.collectionError(code: "USER_CANCELLED", message: "you cancelled it"))

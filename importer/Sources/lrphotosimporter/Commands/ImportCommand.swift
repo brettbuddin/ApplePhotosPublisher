@@ -75,7 +75,7 @@ struct ImportCommand: AsyncParsableCommand {
     @Option(name: .customLong("manifest"), help: "Path to XML manifest file for batch import")
     var manifestPath: String
 
-    @Option(name: .customLong("journal"), help: "File to list each imported photo in as it completes")
+    @Option(name: .customLong("journal"), help: "File to list the album and each imported photo in as they are made")
     var journalPath: String?
 
     /// Entry point that reads the manifest and runs the batch import.
@@ -193,8 +193,10 @@ struct ImportCommand: AsyncParsableCommand {
         var album: CollectionRef?
         if let target = manifest.album {
             do {
-                album = try await photoKit.ensureAlbum(
+                let resolved = try await photoKit.ensureAlbum(
                     identifier: target.identifier, name: target.name)
+                journal?.recordAlbum(resolved.identifier)
+                album = resolved
             } catch let error as PhotoKitError {
                 return XMLOutput.batchImportError(
                     code: error.code, message: error.errorDescription ?? "Could not resolve the album")

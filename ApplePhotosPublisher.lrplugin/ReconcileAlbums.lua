@@ -24,6 +24,7 @@ local pluginLoad = require 'PluginModuleLoader'
 local Albums = pluginLoad 'lib/Albums'
 local Importer = pluginLoad 'lib/Importer'
 local Leftovers = pluginLoad 'lib/Leftovers'
+local Trace = pluginLoad 'lib/Trace'
 local logger = pluginLoad 'lib/Logger'
 
 --- Every collection this plugin publishes, across all of its services.
@@ -126,6 +127,9 @@ LrTasks.startAsyncTask(function()
         local run = {}
         for _, collection in ipairs(collections) do
             local result = Albums.reconcile(collection, run)
+            Trace.log('reconcile.result', function()
+                return { collection = collection:getName(), result = result }
+            end)
             -- Counted even when the rest failed, since the new album is in Photos either way.
             recreated = recreated + (result.recreated and 1 or 0)
             if result.status == Importer.STATUS_SUCCESS then
@@ -184,6 +188,16 @@ LrTasks.startAsyncTask(function()
             -- Said outright, since an album coming back should not be a surprise.
             summary = summary .. '\n\nMade ' .. counted(recreated, 'album', 'albums')
                 .. ' again that Photos no longer had.'
+        end
+        -- Whatever failed afterwards, these are marked and waiting to be published.
+        local missingPhotos = 0
+        for _ in pairs(run.missing or {}) do
+            missingPhotos = missingPhotos + 1
+        end
+        if missingPhotos > 0 then
+            summary = summary .. '\n\nPhotos no longer had the current copy of '
+                .. counted(missingPhotos, 'photo', 'photos') .. '. Publish to put '
+                .. (missingPhotos == 1 and 'it' or 'them') .. ' back.'
         end
         if repointed > 0 then
             summary = summary .. '\n\nRe-linked ' .. counted(repointed, 'photo', 'photos')
