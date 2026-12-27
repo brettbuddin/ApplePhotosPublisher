@@ -362,8 +362,18 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
             or (context.album and context.album.identifier))
         for _, rp in ipairs(renditionPhotos) do
             local result = batchResult.results[rp.id]
+            if result and result.status == Importer.STATUS_SUCCESS
+                and (result.localIdentifier or '') == '' then
+                -- Taken as it is, every copy the plugin knows of would be one the photo no
+                -- longer has, and all of them would be deleted.
+                result = {
+                    status = Importer.STATUS_ERROR,
+                    errorMessage = 'Photos imported this photo without saying which copy it is. '
+                        .. 'There may be an extra copy of it in Photos.',
+                }
+            end
 
-            if result and result.status == 'success' then
+            if result and result.status == Importer.STATUS_SUCCESS then
                 -- The photo now has this asset, whatever any collection thinks.
                 table.insert(outcome.updates, {
                     photo = rp.photo,

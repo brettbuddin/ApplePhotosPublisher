@@ -142,6 +142,7 @@ local everything = {} -- the same with those checks
 local albums = {}
 local imported = 0
 local restoreFailure = '' -- extra XML on each imported photo's result
+local noIdentifier -- the helper calls an import a success and does not say what it made
 local crashAfter -- how many photos the helper imports before dying, or 'before the album'
 local albumsMade = 0 -- how many albums imports have made
 local deleteFailure -- error code deletions fail with
@@ -224,8 +225,9 @@ local function runImport(manifestPath, journalPath)
                     memberships[identifier] = memberships[identifier] or {}
                     memberships[identifier][album] = true
                 end
-                body = '<status>success</status><localIdentifier>' .. identifier
-                    .. '</localIdentifier><url>photos:x</url>'
+                body = '<status>success</status>'
+                    .. (noIdentifier and '' or '<localIdentifier>' .. identifier .. '</localIdentifier>')
+                    .. '<url>photos:x</url>'
                     .. (reuse and '<reused>true</reused>' or restoreFailure)
                     .. (restored ~= '' and '<albumsRestored>' .. restored .. '</albumsRestored>' or '')
             end
@@ -1596,6 +1598,24 @@ do
     confirmAnswer, albums = 'ok', {}
 end
 print('PASS: nothing is published, removed or deleted on a library that looks wrong without asking')
+
+-- A success that does not name the new copy cannot say which of the others it replaces. It is a
+-- failure, and every copy there was stays.
+do
+    library, memberships = { v1 = true, drifted = true }, { v1 = {}, drifted = {} }
+    local photo = newPhoto('v1')
+    local row, other = newPublishedPhoto(photo, 'v1'), newPublishedPhoto(photo, 'drifted')
+    row.edited, other.edited = true, true
+    local target = newCollection('Target', { row }, 'target-album')
+    newCatalog({ target, newCollection('Other', { other }, 'other-album') })
+    noIdentifier = true
+    local result = publish(target, { photo })[1]
+    noIdentifier = nil
+    assert(result.failure:find('without saying which copy', 1, true) and not result.recorded)
+    assert(library.v1 and library.drifted and Assets.identifier(photo) == 'v1')
+    assert(row.remoteId == 'v1' and other.remoteId == 'drifted')
+end
+print('PASS: a success that names no copy deletes none')
 
 -- Everything above ran with this being watched for.
 assert(#badYields == 0, 'inside a plain pcall: ' .. table.concat(badYields, ', '))
