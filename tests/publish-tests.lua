@@ -10,6 +10,45 @@ local modules = {}
 function import(name) return assert(modules[name], name) end
 _PLUGIN = { id = 'org.buddin.lrphotossync', path = '/plugin' }
 
+-- Lightroom's calls can yield, and one that does so inside a plain pcall raises "Yielding is
+-- not allowed within a C or metamethod call". Only LrTasks.pcall may go around them. So every
+-- stand-in for one counts as yielding, and the plugin's files are given a pcall that notices.
+-- Noticed rather than only raised, since what raises inside a pcall is easily swallowed.
+local insidePcall = 0
+local badYields = {}
+local function yields(what)
+    if insidePcall > 0 then
+        table.insert(badYields, what)
+        error('Yielding is not allowed within a C or metamethod call', 0)
+    end
+end
+--- Make every method of a stand-in one that yields.
+local function yielding(name, object)
+    for key, method in pairs(object) do
+        if type(method) == 'function' then
+            object[key] = function(...)
+                yields(name .. ':' .. key)
+                return method(...)
+            end
+        end
+    end
+    return object
+end
+local pluginGlobals = setmetatable({
+    pcall = function(...)
+        insidePcall = insidePcall + 1
+        local results = { n = 0 }
+        local function keep(...) results = { n = select('#', ...), ... } end
+        keep(pcall(...))
+        insidePcall = insidePcall - 1
+        return (table.unpack or unpack)(results, 1, results.n)
+    end,
+}, { __index = _G, __newindex = _G })
+local function dofile(path)
+    if not setfenv then return assert(loadfile(path, 't', pluginGlobals))() end
+    return setfenv(assert(loadfile(path)), pluginGlobals)()
+end
+
 local catalog
 local dialogs = {}
 local dialogText
@@ -185,6 +224,7 @@ modulesByPath['lib/Logger'] = {
 }
 modulesByPath['lib/Shell'] = {
     executeAppWithOutput = function(_, arguments)
+        yields('launching the helper')
         -- Record the listed assets in place of the file that holds them.
         local assets = {}
         local shown = table.concat(arguments, ' ')
@@ -270,7 +310,7 @@ local function newPhoto(identifier)
     function photo:getFormattedMetadata() return 'IMG_' .. self.localIdentifier end
     function photo:getPropertyForPlugin(_, key) return self.properties[key] end
     function photo:setPropertyForPlugin(_, key, value) self.properties[key] = value end
-    return photo
+    return yielding('photo', photo)
 end
 
 local function newPublishedPhoto(photo, remoteId)
@@ -281,7 +321,7 @@ local function newPublishedPhoto(photo, remoteId)
     function published:setRemoteUrl() end
     function published:getEditedFlag() return self.edited end
     function published:setEditedFlag(value) self.edited = value end
-    return published
+    return yielding('published photo', published)
 end
 
 local function newCollection(name, publishedPhotos, remoteId)
@@ -292,7 +332,7 @@ local function newCollection(name, publishedPhotos, remoteId)
     function collection:getRemoteId() return self.remoteId end
     function collection:setRemoteId(value) self.remoteId = value end
     function collection:getCollectionInfoSummary() return { isDefaultCollection = false } end
-    return collection
+    return yielding('collection', collection)
 end
 
 local function newCatalog(collections, activeSources)
@@ -320,6 +360,7 @@ local function newCatalog(collections, activeSources)
         fn()
         return 'executed'
     end
+    yielding('catalog', catalog)
     for _, collection in ipairs(collections) do collection.catalog = catalog end
     commands = {}
 end
@@ -1018,3 +1059,7 @@ do
     assert(#dialogs == 1 and dialogs[1] == 'Nothing to reconcile', table.concat(dialogs, ' | '))
 end
 print('PASS: reconciling everything asks only about collections with an album')
+
+-- Everything above ran with this being watched for.
+assert(#badYields == 0, 'inside a plain pcall: ' .. table.concat(badYields, ', '))
+print('PASS: nothing that can yield is called inside a plain pcall')
