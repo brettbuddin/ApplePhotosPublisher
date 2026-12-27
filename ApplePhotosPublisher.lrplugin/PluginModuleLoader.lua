@@ -14,8 +14,8 @@
 local LrLogger = import 'LrLogger'
 local LrPathUtils = import 'LrPathUtils'
 
+-- Silent until lib/Logger turns it on, which it does once it has seen to the log file.
 local logger = LrLogger('ApplePhotosPublisher')
-logger:enable('logfile')
 
 local cache = {}
 

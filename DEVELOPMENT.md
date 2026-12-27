@@ -79,7 +79,7 @@ The helper uses the hardened runtime with the Photos Library entitlement in `imp
 
 ## Debugging
 
-Logs are written to `~/Library/Logs/Adobe/Lightroom/LrClassicLogs/ApplePhotosPublisher.log`.
+Logs are written to `~/Library/Logs/Adobe/Lightroom/LrClassicLogs/ApplePhotosPublisher.log`. When the plugin loads, which Lightroom has it do for every publish and menu command, and finds the log larger than 4 MB, it moves it to `ApplePhotosPublisher.old.log` in place of the one before and starts a new one.
 
 The Swift binary writes errors to stderr, which the Lua plugin captures and logs. Each monitored operation logs the helper PID, exit code or signal, and raw kernel wait status. For crashes before the startup handshake, look for `lrphotosimporter*.ips` in `~/Library/Logs/DiagnosticReports/`.
 
@@ -100,6 +100,8 @@ Test the Lua launch/capture behavior with `lua tests/launch-tests.lua`. These te
 Test the mapping between Lightroom's published photos and Photos assets with `lua tests/album-tests.lua`. These stand in for the SDK objects, so they need neither Lightroom nor Photos, and they cover the parts that decide which asset a photo has, which collections have to be told about a replacement and which assets are left over to delete.
 
 Test a whole publish, and which collections Reconcile acts on, with `lua tests/publish-tests.lua`. It runs the real publish and reconcile code against stand-ins for Lightroom, the helper and the Photos library.
+
+Test the plugin's log with `lua tests/log-tests.lua`.
 
 Run `python3 tests/monitor-tests.py <path-to-lrphotoslauncher>` to test real Launch Services launches, exit codes, fatal signals, crashes after XML, startup failures, and repeated fast commands. The test builds a disposable app with the production handshake code and never accesses Photos. `swift test` also checks wait-status decoding and failure when the launcher never acknowledges.
 
