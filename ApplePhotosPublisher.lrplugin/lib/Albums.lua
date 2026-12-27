@@ -327,6 +327,34 @@ function M.supersededAssets(index, photo, identifier)
     return superseded
 end
 
+--- Whether a collection is the only thing that names a copy of a photo others still publish.
+---
+--- True for a collection that had drifted onto a copy of its own. Once the photo leaves it,
+--- nothing in the catalog leads to that copy any more.
+---
+--- @param index table An index from `buildIndex`
+--- @param photo LrPhoto The photo, which other collections publish
+--- @param remoteId string The copy the collection names
+--- @param localId number The collection's local identifier
+--- @return boolean
+function M.isOnlyNamedBy(index, photo, remoteId, localId)
+    if remoteId == M.assetOf(index, photo) then
+        return false
+    end
+    local holder = index.byAsset[remoteId]
+    for key in pairs(holder and holder.keys or {}) do
+        if key ~= photo.localIdentifier then
+            return false
+        end
+    end
+    for _, entry in ipairs(M.entries(index, photo)) do
+        if entry.remoteId == remoteId and entry.collection.localIdentifier ~= localId then
+            return false
+        end
+    end
+    return true
+end
+
 --- Point collections at the asset their photo now has.
 ---
 --- Replacing an asset leaves the other collections publishing the photo holding an

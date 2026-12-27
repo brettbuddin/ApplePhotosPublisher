@@ -801,6 +801,7 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
     local deletions = newIdentifierList()
     local forget = {}
     local leaveAlbum = {}
+    local stranded = {}
     local deleteAsset = {}
 
     for _, photoID in ipairs(photoIDs) do
@@ -812,6 +813,9 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
             addIdentifier(removals, photoID)
             addIdentifier(removals, Albums.assetOf(index, photo))
             table.insert(leaveAlbum, photoID)
+            if Albums.isOnlyNamedBy(index, photo, photoID, localCollectionID) then
+                table.insert(stranded, photoID)
+            end
         else
             if photo then
                 for _, remoteId in ipairs(Albums.supersededAssets(index, photo, nil)) do
@@ -846,6 +850,7 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
                 LrErrors.throwUserError(message)
             end
         end
+        Leftovers.keep(catalog, stranded)
         -- Nothing to remove them from when there is no album, so acknowledge and move on.
         for _, photoID in ipairs(leaveAlbum) do
             acknowledge(photoID)
@@ -957,6 +962,7 @@ function provider.deletePublishedCollection(publishSettings, info)
     local localId = info.publishedCollection and info.publishedCollection.localIdentifier
     local deletions = newIdentifierList()
     local forget = {}
+    local stranded = {}
     local kept = 0
     for _, photoID in ipairs(info.photoIds) do
         Diagnostics.traceNamed('collection.photo', catalog, index, localId, photoID)
@@ -965,6 +971,9 @@ function provider.deletePublishedCollection(publishSettings, info)
             -- Still published somewhere, so the asset stays and only loses this album,
             -- which deleting the album has already seen to.
             kept = kept + 1
+            if Albums.isOnlyNamedBy(index, photo, photoID, localId) then
+                table.insert(stranded, photoID)
+            end
         elseif photo then
             for _, remoteId in ipairs(Albums.supersededAssets(index, photo, nil)) do
                 addIdentifier(deletions, remoteId)
@@ -975,6 +984,7 @@ function provider.deletePublishedCollection(publishSettings, info)
         end
     end
 
+    Leftovers.keep(catalog, stranded)
     if #deletions.order == 0 then
         logger:info('Kept all ' .. kept .. ' photos, other collections publish them')
         return

@@ -1635,6 +1635,61 @@ do
 end
 print('PASS: an identifier left on the default collection leads to no album')
 
+-- A collection that drifted onto a copy of its own is all that names it. When the photo leaves that
+-- collection and stays in others, the copy is written down for the next time copies are deleted.
+do
+    local photo, here, there
+    local function drift(named, elsewhere, beside)
+        library, albums = { current = true, drifted = true }, {}
+        photo = newPhoto('current')
+        here = newCollection('Here', { newPublishedPhoto(photo, named) }, 'here-album')
+        there = newCollection('There', { newPublishedPhoto(photo, elsewhere) }, 'there-album')
+        newCatalog({ here, there, beside })
+    end
+    local function remove(photoID)
+        local acknowledged = 0
+        provider.deletePhotosFromPublishedCollection({}, { photoID },
+            function() acknowledged = acknowledged + 1 end, here.localIdentifier)
+        assert(acknowledged == 1 and Assets.identifier(photo) == 'current')
+        assert(library.current and library.drifted, 'nothing is deleted without asking')
+    end
+    local function deleteHere(photoID)
+        provider.deletePublishedCollection({}, { remoteId = 'here-album',
+            publishedCollection = here, photoIds = { photoID } })
+        assert(library.current and library.drifted and Assets.identifier(photo) == 'current')
+    end
+
+    drift('drifted', 'current')
+    remove('drifted')
+    assert(catalog.leftoverCopies == 'drifted', tostring(catalog.leftoverCopies))
+    drift('drifted', 'current')
+    deleteHere('drifted')
+    assert(catalog.leftoverCopies == 'drifted', tostring(catalog.leftoverCopies))
+
+    -- Not when it is the photo's own copy, or when another collection or photo names it too.
+    drift('current', 'drifted')
+    remove('current')
+    assert(catalog.leftoverCopies == nil, tostring(catalog.leftoverCopies))
+    drift('drifted', 'drifted')
+    remove('drifted')
+    assert(catalog.leftoverCopies == nil, tostring(catalog.leftoverCopies))
+    drift('drifted', 'current',
+        newCollection('Beside', { newPublishedPhoto(newPhoto('drifted'), 'drifted') }, 'beside-album'))
+    deleteHere('drifted')
+    assert(catalog.leftoverCopies == nil, tostring(catalog.leftoverCopies))
+
+    -- And it goes with the next copy a publish replaces, once the collection no longer names it.
+    drift('drifted', 'current')
+    remove('drifted')
+    local left = catalog.leftoverCopies
+    newCatalog({ there })
+    catalog.leftoverCopies = left
+    there:getPublishedPhotos()[1].edited = true
+    assert(not publish(there, { photo })[1].failure and not library.current)
+    assert(not library.drifted and catalog.leftoverCopies == nil, tostring(catalog.leftoverCopies))
+end
+print('PASS: a copy only the collection named is written down when a photo leaves it')
+
 -- Everything above ran with this being watched for.
 assert(#badYields == 0, 'inside a plain pcall: ' .. table.concat(badYields, ', '))
 print('PASS: nothing that can yield is called inside a plain pcall')

@@ -87,6 +87,16 @@ local function update(catalog, gone, failed)
     end
 end
 
+--- Write copies down to be deleted along with the next ones, without asking the user now.
+--- @param catalog LrCatalog The active catalog
+--- @param identifiers table Array of Apple Photos local identifiers
+function M.keep(catalog, identifiers)
+    if #identifiers > 0 then
+        logger:info('Keeping a note of ' .. #identifiers .. ' old copies nothing else names')
+        update(catalog, {}, identifiers)
+    end
+end
+
 --- Delete replaced copies, along with any left over from before.
 ---
 --- One helper call for all of them, so there is one confirmation dialog. A leftover that a

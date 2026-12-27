@@ -98,6 +98,9 @@ What follows from keying on the photo instead:
   it in `missing`, and that says nothing about where the asset is: deleted by hand, or in
   another library, where every recorded copy would otherwise be forgotten. So a copy named
   there stays recorded and is asked for again. One deleted by hand stays on the list for good.
+  A copy only one collection names, because that collection had drifted onto it, goes on the
+  list too when the photo leaves that collection and stays in others. It is not deleted there
+  and then, since removing such a photo otherwise needs no dialog.
   That is harmless: Photos does not prompt about an asset it does not have.
 - Failed batches. The helper lists each asset in a journal file as it is imported, because its
   results only appear once the batch is done. If it fails partway, the journaled assets are
