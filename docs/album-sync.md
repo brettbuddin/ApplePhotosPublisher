@@ -551,6 +551,12 @@ A photo hidden in Photos looks the same as a deleted one. PhotoKit does not retu
 by default. So reconcile marks it too, and publishing it again adds a second copy that is not
 hidden.
 
+Republishing one does the same, so hidden status is not carried over the way favorite status is.
+`PHFetchOptions.includeHiddenAssets` asks for hidden photos, but Photos locks its Hidden album
+unless the user turns that off, and an asset left out for that reason cannot be told from one
+that was deleted. The plugin could neither carry the status reliably nor report that it had not,
+so the README says what happens instead.
+
 ## Measured on macOS 27.3
 
 `python3 tests/collection-probe.py` ran against a real library on macOS 27.3 (build
