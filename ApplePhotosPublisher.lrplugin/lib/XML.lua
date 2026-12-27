@@ -97,6 +97,23 @@ local function parseAlbums(parentNode, name)
     return albums
 end
 
+--- Parse the assets a command was given that Photos does not have.
+--- @param root xmlDomInstance The result element
+--- @return table Array of identifiers, as the helper was given them
+local function parseMissing(root)
+    local missing = {}
+    local missingNode = findChild(root, 'missing')
+    if missingNode then
+        for i = 1, missingNode:childCount() or 0 do
+            local node = missingNode:childAtIndex(i)
+            if node and node:type() == 'element' and node:name() == 'identifier' then
+                table.insert(missing, node:text())
+            end
+        end
+    end
+    return missing
+end
+
 --- Parse a batch import result XML response
 --- @param xml string The XML response from the batch import command
 --- @return table Parsed result with status, results table keyed by photo id, or errorCode/errorMessage
@@ -174,16 +191,7 @@ function M.parseDeleteResult(xml)
         local countStr = getChildText(root, 'deletedCount')
         result.deletedCount = tonumber(countStr) or 0
         -- The identifiers Photos did not have, which it counts as deleted all the same.
-        result.missing = {}
-        local missingNode = findChild(root, 'missing')
-        if missingNode then
-            for i = 1, missingNode:childCount() or 0 do
-                local node = missingNode:childAtIndex(i)
-                if node and node:type() == 'element' and node:name() == 'identifier' then
-                    table.insert(result.missing, node:text())
-                end
-            end
-        end
+        result.missing = parseMissing(root)
     else
         result.errorCode = getChildText(root, 'errorCode')
         result.errorMessage = getChildText(root, 'errorMessage')
@@ -194,7 +202,7 @@ end
 
 --- Parse an album operation result.
 --- @param xml string The XML response from an album command
---- @return table Parsed result with status, identifier/created or errorCode/errorMessage
+--- @return table Parsed result with status, identifier/created/missing or errorCode/errorMessage
 function M.parseCollectionResult(xml)
     local result = {}
 
@@ -209,6 +217,7 @@ function M.parseCollectionResult(xml)
     if result.status == 'success' then
         result.identifier = getChildText(root, 'identifier')
         result.created = getChildText(root, 'created') == 'true'
+        result.missing = parseMissing(root)
     else
         result.errorCode = getChildText(root, 'errorCode')
         result.errorMessage = getChildText(root, 'errorMessage')

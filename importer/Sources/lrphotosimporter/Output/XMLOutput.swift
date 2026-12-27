@@ -211,14 +211,18 @@ enum XMLOutput {
         let root = XMLElement(name: "deleteResult")
         root.addChild(XMLElement(name: "status", stringValue: "success"))
         root.addChild(XMLElement(name: "deletedCount", stringValue: String(deletedCount)))
-        if !missing.isEmpty {
-            let missingElement = XMLElement(name: "missing")
-            for identifier in missing {
-                missingElement.addChild(XMLElement(name: "identifier", stringValue: identifier))
-            }
-            root.addChild(missingElement)
-        }
+        addMissing(missing, to: root)
         return xmlString(from: root)
+    }
+
+    /// Lists the assets a command was given that Photos does not have, when there are any.
+    private static func addMissing(_ missing: [String], to root: XMLElement) {
+        guard !missing.isEmpty else { return }
+        let missingElement = XMLElement(name: "missing")
+        for identifier in missing {
+            missingElement.addChild(XMLElement(name: "identifier", stringValue: identifier))
+        }
+        root.addChild(missingElement)
     }
 
     /// Generates XML for a failed delete operation.
@@ -248,8 +252,11 @@ enum XMLOutput {
     /// Generates XML for a successful album or folder operation.
     /// - Parameters:
     ///   - collection: The container the operation resolved, when it produced one.
+    ///   - missing: The assets it was given that the library did not have, as they were given.
     /// - Returns: A complete XML document string.
-    static func collectionSuccess(collection: CollectionRef? = nil) -> String {
+    static func collectionSuccess(
+        collection: CollectionRef? = nil, missing: [String] = []
+    ) -> String {
         let root = XMLElement(name: "collectionResult")
         root.addChild(XMLElement(name: "status", stringValue: "success"))
         if let collection {
@@ -257,6 +264,7 @@ enum XMLOutput {
             root.addChild(
                 XMLElement(name: "created", stringValue: collection.created ? "true" : "false"))
         }
+        addMissing(missing, to: root)
         return xmlString(from: root)
     }
 

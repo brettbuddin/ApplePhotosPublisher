@@ -457,6 +457,17 @@ function M.recognizeLibrary(catalog)
     return Importer.recognizeLibrary(assets)
 end
 
+--- Whether Photos is on the library the catalog publishes to, asked once per run.
+--- @param run table State shared by the collections of one reconcile run
+--- @param catalog LrCatalog The active catalog
+--- @return table A helper result
+local function recognizeOnce(run, catalog)
+    if run.recognized == nil then
+        run.recognized = M.recognizeLibrary(catalog)
+    end
+    return run.recognized
+end
+
 --- Whether a missing album may be made again, asked before each one that would be.
 ---
 --- The library is asked about once per run. When the catalog at large is not in it, the
@@ -469,13 +480,58 @@ end
 --- @param identifiers table The assets this collection's album should hold
 --- @return table A helper result: success to go ahead, anything else to give back as it is
 local function mayRemakeAlbum(run, catalog, identifiers)
-    if run.recognized == nil then
-        run.recognized = M.recognizeLibrary(catalog)
-    end
-    if not Importer.isLibraryUnrecognized(run.recognized) or #identifiers == 0 then
-        return run.recognized
+    local recognized = recognizeOnce(run, catalog)
+    if not Importer.isLibraryUnrecognized(recognized) or #identifiers == 0 then
+        return recognized
     end
     return Importer.recognizeLibrary(spread(identifiers, WITNESS_PHOTOS))
+end
+
+--- The assets an album should hold, one for each photo Photos still has a copy of.
+local function wantedAssets(places)
+    local identifiers = {}
+    for _, place in ipairs(places) do
+        if place.identifier then
+            table.insert(identifiers, place.identifier)
+        end
+    end
+    return identifiers
+end
+
+--- Set an album to its photos' assets, using another copy for a photo whose own is gone.
+---
+--- A photo can name an asset that was deleted in Photos while a collection still names an
+--- older copy that is there. That copy is then the only one, and the only record of the
+--- photo's albums and favorite status, so it takes the place of the missing one. Asking for
+--- it is also what finds out whether Photos has it.
+---
+--- @param albumIdentifier string The album to fill
+--- @param places table Array of {photo, identifier, others, lost}, changed in place: a photo
+---   with no copy left loses its identifier
+--- @return table The helper's result
+local function fillAlbum(albumIdentifier, places)
+    while true do
+        local result = Importer.syncAlbum(albumIdentifier, wantedAssets(places))
+        if result.status ~= Importer.STATUS_SUCCESS then
+            return result
+        end
+
+        local missing = {}
+        for _, identifier in ipairs(result.missing or {}) do
+            missing[identifier] = true
+        end
+        local askAgain = false
+        for _, place in ipairs(places) do
+            if place.identifier and missing[place.identifier] then
+                place.lost[place.identifier] = true
+                place.identifier = table.remove(place.others, 1)
+                askAgain = askAgain or place.identifier ~= nil
+            end
+        end
+        if not askAgain then
+            return result
+        end
+    end
 end
 
 --- Bring a collection's album, and the identifiers of everything in it, back in line.
@@ -493,7 +549,9 @@ end
 ---
 --- @param collection LrPublishedCollection The collection to reconcile
 --- @param run table|nil State shared by the collections of one reconcile run, so that the
----     library is only asked about once. Left out, each call asks for itself.
+---     library is only asked about once. Left out, each call asks for itself. `missing` comes
+---     back holding the photos marked to republish because Photos no longer had them, keyed by
+---     `localIdentifier`, since more than one collection can publish the same one.
 --- @return table Result from the helper, plus skipped, adopted, repointed, recreated and deleted
 function M.reconcile(collection, run)
     run = run or {}
@@ -507,12 +565,9 @@ function M.reconcile(collection, run)
     local catalog = collection.catalog
     local index = M.buildIndex(catalog)
 
-    local identifiers = {}
-    local adoptions = {}
-    local repoints = {}
-    local superseded = {}
-    local seen = {}
-
+    -- Each photo with the asset it goes into the album as. `others` are the copies its
+    -- collections name in place of that one, and `lost` the ones Photos turned out not to have.
+    local places = {}
     for _, publishedPhoto in ipairs(collection:getPublishedPhotos()) do
         local photo = publishedPhoto:getPhoto()
         local rowId = publishedPhoto:getRemoteId()
@@ -528,28 +583,17 @@ function M.reconcile(collection, run)
         end)
 
         if not identifier and rowId and rowId ~= '' then
-            -- Published before the asset moved onto the photo, so adopt what the row holds.
+            -- Published before the asset moved onto the photo, so go by what the row holds.
             identifier = rowId
-            table.insert(adoptions, { photo = photo, identifier = identifier })
         end
 
         if identifier then
-            table.insert(identifiers, identifier)
-            for _, entry in ipairs(M.staleEntries(index, photo, identifier, nil)) do
-                table.insert(repoints, {
-                    publishedPhoto = entry.publishedPhoto,
-                    identifier = identifier,
-                    name = entry.collection:getName(),
-                    -- Nothing is published here, so an edit still waiting to be stays waiting.
-                    needsPublish = entry.publishedPhoto:getEditedFlag(),
-                })
-            end
-            for _, remoteId in ipairs(M.supersededAssets(index, photo, identifier)) do
-                if not seen[remoteId] then
-                    seen[remoteId] = true
-                    table.insert(superseded, remoteId)
-                end
-            end
+            table.insert(places, {
+                photo = photo,
+                identifier = identifier,
+                others = M.supersededAssets(index, photo, identifier),
+                lost = {},
+            })
         end
     end
 
@@ -590,13 +634,6 @@ function M.reconcile(collection, run)
     end
 
     local albumIdentifier = collection:getRemoteId()
-    Trace.log('reconcile.collection', {
-        collection = name,
-        album = albumIdentifier,
-        adoptions = #adoptions,
-        repoints = #repoints,
-        superseded = superseded,
-    })
     if not albumIdentifier or albumIdentifier == '' then
         -- Never published, so there is no album to reconcile against yet.
         local ensured = createAlbum()
@@ -606,12 +643,12 @@ function M.reconcile(collection, run)
         albumIdentifier = ensured.identifier
     end
 
-    logger:info('Reconciling ' .. name .. ' (' .. #identifiers .. ' photos)')
-    local result = Importer.syncAlbum(albumIdentifier, identifiers)
+    logger:info('Reconciling ' .. name .. ' (' .. #places .. ' photos)')
+    local result = fillAlbum(albumIdentifier, places)
     if Importer.isAlbumMissing(result) then
         -- Deleted in Photos, unless Photos is on another library, where every album is
         -- missing and a new one would take the real one's place in the catalog.
-        local allowed = mayRemakeAlbum(run, catalog, identifiers)
+        local allowed = mayRemakeAlbum(run, catalog, wantedAssets(places))
         if allowed.status ~= Importer.STATUS_SUCCESS then
             return allowed
         end
@@ -623,13 +660,99 @@ function M.reconcile(collection, run)
             return ensured
         end
         albumIdentifier = ensured.identifier
-        result = Importer.syncAlbum(albumIdentifier, identifiers)
+        result = fillAlbum(albumIdentifier, places)
         recreated = true
     end
     if result.status ~= Importer.STATUS_SUCCESS then
         -- The new album is in Photos whether or not it could be filled.
         result.recreated = recreated
         return result
+    end
+
+    -- An album being there does not prove this is the right library: one publish made while
+    -- Photos was on another leaves an album there, with nearly all of its photos missing. Taking
+    -- those for deleted would have the whole collection published again.
+    if (#places - #wantedAssets(places)) * 2 > #places then
+        local recognized = recognizeOnce(run, catalog)
+        if recognized.status ~= Importer.STATUS_SUCCESS then
+            return { status = recognized.status, errorCode = recognized.errorCode,
+                errorMessage = recognized.errorMessage, recreated = recreated }
+        end
+    end
+
+    -- Decided only now, because which copy a photo has depends on what Photos had.
+    local adoptions, repoints, superseded, republish = {}, {}, {}, {}
+    local seen, missing = {}, {}
+    for _, place in ipairs(places) do
+        local photo = place.photo
+        local isMissing = next(place.lost) ~= nil
+        if isMissing then
+            -- Every collection publishing it asks to, since what Photos has is an older copy or
+            -- nothing at all, and one left unmarked would vouch for it.
+            for _, entry in ipairs(M.entries(index, photo)) do
+                if not entry.publishedPhoto:getEditedFlag() then
+                    table.insert(republish, entry.publishedPhoto)
+                end
+            end
+            table.insert(missing, photo.localIdentifier)
+        end
+
+        -- With no copy left there is nothing to put in place of what the catalog has.
+        if place.identifier then
+            if Assets.identifier(photo) ~= place.identifier then
+                table.insert(adoptions, { photo = photo, identifier = place.identifier })
+            end
+            for _, entry in ipairs(M.staleEntries(index, photo, place.identifier, nil)) do
+                -- A copy that was not looked for stays named by its collection. The next publish
+                -- replaces it like any other, and until then something can still find it.
+                if not isMissing or place.lost[entry.remoteId] then
+                    table.insert(repoints, {
+                        publishedPhoto = entry.publishedPhoto,
+                        identifier = place.identifier,
+                        name = entry.collection:getName(),
+                        -- Nothing is published here, so an edit still waiting to be stays waiting.
+                        needsPublish = isMissing or entry.publishedPhoto:getEditedFlag(),
+                    })
+                end
+            end
+        end
+
+        if not isMissing then
+            for _, remoteId in ipairs(place.others) do
+                if not seen[remoteId] then
+                    seen[remoteId] = true
+                    table.insert(superseded, remoteId)
+                end
+            end
+        end
+    end
+    Trace.log('reconcile.collection', {
+        collection = name,
+        album = albumIdentifier,
+        adoptions = #adoptions,
+        repoints = #repoints,
+        republish = #republish,
+        missing = missing,
+        superseded = superseded,
+    })
+
+    -- First of the writes. A photo re-pointed at an older copy without being marked would look
+    -- up to date, and nothing would notice afterwards.
+    if #republish > 0 then
+        local failed = failedWrite('Some of its photos are no longer in Photos, and Lightroom '
+            .. 'could not mark them to publish again. Reconcile again.',
+            M.markForRepublish, catalog, republish)
+        if failed then
+            return failed
+        end
+    end
+    if #missing > 0 then
+        logger:info('Photos no longer had the current copy of ' .. #missing
+            .. ' photos in ' .. name .. ', so they are marked to republish')
+        run.missing = run.missing or {}
+        for _, key in ipairs(missing) do
+            run.missing[key] = true
+        end
     end
 
     -- Only once the album is right. Re-pointing drops the last reference to a superseded
@@ -641,7 +764,7 @@ function M.reconcile(collection, run)
         if failed then
             return failed
         end
-        logger:info('Adopted ' .. #adoptions .. ' identifiers onto photos')
+        logger:info('Took ' .. #adoptions .. ' identifiers from collections onto photos')
     end
     if #repoints > 0 then
         for _, repoint in ipairs(repoints) do

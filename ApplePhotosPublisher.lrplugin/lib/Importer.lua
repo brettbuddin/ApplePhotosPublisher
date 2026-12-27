@@ -470,6 +470,7 @@ end
 --- Set an album's photos to exactly the given set.
 --- The repair path for an album that was edited in Photos, and the backfill for one created
 --- for a collection whose photos were published before album sync existed.
+--- @return table Result table, with `missing`, the assets Photos does not have, on success
 function M.syncAlbum(identifier, assetIdentifiers)
     return withAssetsFile({ 'album', 'sync', '--identifier', identifier }, assetIdentifiers,
         function(arguments) return runCollectionCommand('album sync', arguments) end)

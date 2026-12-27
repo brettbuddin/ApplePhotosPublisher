@@ -25,7 +25,8 @@ enum PhotoKitError: Error, LocalizedError, Sendable {
     ///
     /// What Photos being on a different library looks like. The plugin makes a missing album
     /// again on the understanding that it was deleted, and there every album is missing:
-    /// making them again would replace each collection's record of its real album.
+    /// making them again would replace each collection's record of its real album. Missing
+    /// photos are the same: it would mark every one of them to be published again.
     case libraryNotRecognized
 
     /// Import failed
@@ -89,7 +90,7 @@ enum PhotoKitError: Error, LocalizedError, Sendable {
             return "Album not found: \(id)"
         case .libraryNotRecognized:
             return "Photos has too few of the photos Lightroom has published to be sure it is the "
-                + "library you publish to, so the missing album was not made again. If Photos is "
+                + "library you publish to, so what is missing was left as it is. If Photos is "
                 + "using a different library, switch it back and reconcile again. If the photos "
                 + "were deleted in Photos, mark them to republish and publish them."
         case .importFailed(let path, let reason):

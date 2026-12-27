@@ -288,7 +288,22 @@ modulesByPath['lib/Shell'] = {
             xml = '<collectionResult><status>error</status><errorCode>COLLECTION_FAILED</errorCode>'
                 .. '</collectionResult>'
         else
+            -- As the helper does: a sync sets the album to exactly the assets it is given, and
+            -- names the ones Photos does not have.
+            local missing = ''
+            if arguments[2] == 'sync' then
+                for _, held in pairs(memberships) do held[arguments[4]] = nil end
+                for _, id in ipairs(assets) do
+                    if library[id] then
+                        memberships[id] = memberships[id] or {}
+                        memberships[id][arguments[4]] = true
+                    else
+                        missing = missing .. '<identifier>' .. id .. '</identifier>'
+                    end
+                end
+            end
             xml = '<collectionResult><status>success</status><identifier>made-album</identifier>'
+                .. (missing ~= '' and '<missing>' .. missing .. '</missing>' or '')
                 .. '</collectionResult>'
         end
         if launchError then error(launchError, 0) end
@@ -671,6 +686,7 @@ do
         rows[i] = newPublishedPhoto(newPhoto('big-' .. i), 'big-' .. i)
         library['big-' .. i] = true
     end
+    library['small-1'] = true
     local big = newCollection('Big', rows, 'big-album')
     local small = newCollection('Small',
         { newPublishedPhoto(newPhoto('small-1'), 'small-1') }, 'small-album')
@@ -1180,6 +1196,146 @@ do
     assert(unmade.remoteId and stale.remoteId == 'new' and not library.old)
 end
 print('PASS: a catalog too busy to write to is one failure for each album it touches')
+
+-- A photo whose own asset was deleted in Photos, while another collection still names an older
+-- copy that is there. That copy is the only one, and the only record of its favorite status and
+-- albums, so reconcile keeps it, files it where the photo belongs and asks for a publish.
+-- Whichever collection comes first, and with an unrelated photo there to be left alone.
+for _, order in ipairs({ { 1, 2 }, { 2, 1 } }) do
+    library = { live = true, well = true }
+    memberships = { live = { ['their-album'] = true, ['by-hand'] = true } }
+    local photo, well = newPhoto('gone'), newPhoto('well')
+    local mineRow, theirRow = newPublishedPhoto(photo, 'gone'), newPublishedPhoto(photo, 'live')
+    local wellRow = newPublishedPhoto(well, 'well')
+    local both = { newCollection('Mine', { mineRow, wellRow }, 'mine-album'),
+        newCollection('Theirs', { theirRow }, 'their-album') }
+    newCatalog({ both[order[1]], both[order[2]] })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(library.live, 'the only copy Photos has must stay')
+    assert(not table.concat(commands, '|'):find('delete', 1, true), table.concat(commands, '|'))
+    assert(dialogs[#dialogs] == 'Albums reconciled', dialogText)
+    assert(dialogText:find('no longer had the current copy of 1 photo. Publish to put it back.',
+        1, true), dialogText)
+    assert(mineRow.edited and theirRow.edited, 'every collection asks to publish it')
+    assert(not wellRow.edited and wellRow.remoteId == 'well', 'the photo beside it is left alone')
+    assert(Assets.identifier(photo) == 'live' and mineRow.remoteId == 'live')
+    assert(memberships.live['mine-album'] and memberships.live['their-album'])
+
+    -- Either collection can be published first. The new copy takes over everything the older
+    -- one had, and only then does that one go.
+    local copy = publish(both[order[1]], { photo })[1]
+    assert(not copy.failure and not library.live and library[copy.recorded])
+    assert(memberships[copy.recorded]['by-hand'] and memberships[copy.recorded]['mine-album']
+        and memberships[copy.recorded]['their-album'])
+end
+
+-- With no copy left there is nothing to keep, so it is marked and the next publish imports it.
+-- Counted once, though two of the collections publish it, and again on a run before that publish.
+do
+    library, memberships = { stays = true, also = true }, {}
+    local photo = newPhoto('gone')
+    local rowA, rowB = newPublishedPhoto(photo, 'gone'), newPublishedPhoto(photo, 'gone')
+    local a = newCollection('A', { rowA, newPublishedPhoto(newPhoto('stays'), 'stays') }, 'a-album')
+    local b = newCollection('B', { rowB, newPublishedPhoto(newPhoto('also'), 'also') }, 'b-album')
+    newCatalog({ a, b })
+    for _ = 1, 2 do
+        commands = {}
+        dofile(ROOT .. 'ReconcileAlbums.lua')
+        assert(dialogText:find('Updated 2 albums', 1, true)
+            and dialogText:find('current copy of 1 photo.', 1, true), dialogText)
+        assert(table.concat(commands, '|') == 'album sync --identifier a-album gone stays'
+            .. '|album sync --identifier b-album gone also', table.concat(commands, '|'))
+        assert(rowA.edited and rowB.edited)
+    end
+    local copy = publish(a, { photo })[1]
+    assert(not copy.skipped and library[copy.recorded] and Assets.identifier(photo) == copy.recorded)
+    assert(rowB.remoteId == copy.recorded and rowB.edited, 'B publishes it to get it into its album')
+end
+
+-- The same for a photo only its collection has an identifier for. A missing one is not taken.
+do
+    library, memberships = { stays = true }, {}
+    local photo = newPhoto()
+    local row = newPublishedPhoto(photo, 'gone')
+    newCatalog({ newCollection('Early', { row, newPublishedPhoto(newPhoto('stays'), 'stays') }, 'early') })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(Assets.identifier(photo) == nil and row.remoteId == 'gone' and row.edited)
+end
+
+-- Two older copies, the first of them gone too. The one that is there is found, and a copy that
+-- was not looked for keeps its collection to name it.
+for _, there in ipairs({ { 'second' }, { 'first', 'second' } }) do
+    library, memberships = {}, {}
+    for _, id in ipairs(there) do library[id] = true end
+    local photo = newPhoto('gone')
+    local row, first, second = newPublishedPhoto(photo, 'gone'), newPublishedPhoto(photo, 'first'),
+        newPublishedPhoto(photo, 'second')
+    local target = newCollection('Target', { row }, 'target')
+    newCatalog({ target, newCollection('F', { first }, 'f'), newCollection('S', { second }, 's') })
+    local run = {}
+    local result = modulesByPath['lib/Albums'].reconcile(target, run)
+    assert(result.status == 'success' and run.missing[photo.localIdentifier] and not result.deleted)
+    assert(Assets.identifier(photo) == there[1] and row.remoteId == there[1])
+    assert(first.remoteId == there[1] and second.remoteId == 'second' and library.second)
+    assert(row.edited and first.edited and second.edited)
+end
+
+-- An album can be there on the wrong library, left by one publish made while Photos was on it.
+-- Nearly all of its photos are missing then, and none of them are marked.
+do
+    library, memberships = { planted = true }, {}
+    local rows = { newPublishedPhoto(newPhoto('planted'), 'planted') }
+    for i = 1, 5 do rows[i + 1] = newPublishedPhoto(newPhoto('home-' .. i), 'home-' .. i) end
+    newCatalog({ newCollection('Visited', rows, 'visited-album') })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
+    assert(dialogText:find('Visited: LIBRARY_NOT_RECOGNIZED', 1, true), dialogText)
+    for _, row in ipairs(rows) do assert(not row.edited) end
+
+    -- On the right one, a collection emptied in Photos is marked, since the rest are there.
+    local others = {}
+    for i = 1, 10 do
+        library['other-' .. i] = true
+        others[i] = newPublishedPhoto(newPhoto('other-' .. i), 'other-' .. i)
+    end
+    local emptied = newCollection('Emptied', rows, 'visited-album')
+    newCatalog({ emptied, newCollection('Others', others, 'others-album') }, { emptied })
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogText:find('current copy of 5 photos. Publish to put them back.', 1, true), dialogText)
+    assert(not rows[1].edited and rows[2].edited and rows[6].edited)
+end
+
+-- It is mentioned even when the run goes on to fail, as when the user declines to delete
+-- another photo's old copy.
+do
+    library, memberships = { now = true, before = true }, {}
+    local rows = { newPublishedPhoto(newPhoto('gone'), 'gone'), newPublishedPhoto(newPhoto('now'), 'before') }
+    newCatalog({ newCollection('Declined', rows, 'declined-album') })
+    deleteFailure = 'USER_CANCELLED'
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    deleteFailure = nil
+    assert(rows[1].edited and library.before)
+    assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
+    assert(dialogText:find('current copy of 1 photo. Publish to put it back.', 1, true), dialogText)
+end
+
+-- When it cannot be marked, nothing else about it is written either, so the next run sees the
+-- same thing and finishes the job.
+do
+    library, memberships = { live = true }, {}
+    local photo = newPhoto('gone')
+    local row, other = newPublishedPhoto(photo, 'gone'), newPublishedPhoto(photo, 'live')
+    local target = newCollection('Target', { row }, 'target')
+    newCatalog({ target, newCollection('Other', { other }, 'other') })
+    catalog.busy = 'for one write'
+    local result = modulesByPath['lib/Albums'].reconcile(target)
+    assert(result.errorCode == 'CATALOG_WRITE_FAILED'
+        and result.errorMessage:find('no longer in Photos', 1, true), result.errorMessage)
+    assert(Assets.identifier(photo) == 'gone' and row.remoteId == 'gone' and not row.edited)
+    assert(modulesByPath['lib/Albums'].reconcile(target).status == 'success')
+    assert(Assets.identifier(photo) == 'live' and row.edited and other.edited and library.live)
+end
+print('PASS: reconcile keeps the last copy of a photo and asks for it to be published again')
 
 -- Everything above ran with this being watched for.
 assert(#badYields == 0, 'inside a plain pcall: ' .. table.concat(badYields, ', '))

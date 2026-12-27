@@ -410,7 +410,8 @@ recognize     <assetId>...
 `folder move` takes an album as readily as a folder, since reparenting is the same operation
 either way.
 
-`album sync` is the reconcile path: it sets membership to exactly the assets listed.
+`album sync` is the reconcile path: it sets membership to exactly the assets listed, and names
+in `<missing>` the ones Photos does not have.
 
 `recognize` changes nothing. It reports whether Photos holds at least half of the photos named,
 which is how reconcile tells the library it publishes to from another one.
@@ -475,7 +476,29 @@ the library with nothing able to find it again. It happens after the album is ri
 failure up to that point leaves every asset something can still be pointed back at.
 
 Reconcile also carries on past a photo Lightroom claims that Photos no longer has, rather than
-abandoning the rest of the album after having already removed its surplus.
+abandoning the rest of the album after having already removed its surplus. What happens to that
+photo depends on whether a collection still names another copy of it:
+
+- When one does, that copy is the only one there is, and the only record of the photo's albums
+  and favorite status. Reconcile asks for it in the album in place of the missing one, which
+  also finds out whether Photos has it. If so the photo takes it, and so does every collection
+  that named the missing one. Nothing of that photo's is deleted.
+- When none does, the catalog keeps the identifiers it has. They lead nowhere, and clearing
+  them would gain nothing.
+
+Either way the photo is marked to republish in every collection publishing it, because what
+Photos has is an older version or nothing. The next publish imports the current one, restores
+albums and favorite status from the older copy if there is one, and then deletes that copy. The
+summary counts these photos once each, however many collections publish them. The marks are the
+first of the catalog writes: a photo pointed at an older copy without one would look up to date.
+
+An album being there does not prove this is the right library, since one publish made while
+Photos was on another leaves an album in it. So when more than half of a collection's photos are
+missing, reconcile makes the library check above before it marks any, and stops if that fails.
+
+A photo hidden in Photos looks the same as a deleted one. PhotoKit does not return hidden photos
+by default. So reconcile marks it too, and publishing it again adds a second copy that is not
+hidden.
 
 ## Measured on macOS 27.3
 
@@ -602,6 +625,8 @@ Manual scenarios against a real library:
 - Delete the album in Photos, then rename its collection and remove a photo that another
   collection publishes, and confirm neither is refused.
 - Edit an album in Photos and run reconcile.
+- Delete a published photo in Photos and run reconcile, and confirm the summary counts it, it asks
+  to be republished, and publishing puts it back in the album once.
 - Run reconcile with the built-in `Apple Photos` collection selected and confirm it says there
   is nothing to reconcile rather than counting it as an album it updated.
 - Upgrade an established catalog and confirm reconcile backfills the existing album.

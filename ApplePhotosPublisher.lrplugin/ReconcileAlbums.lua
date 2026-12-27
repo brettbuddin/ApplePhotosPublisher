@@ -189,6 +189,16 @@ LrTasks.startAsyncTask(function()
             summary = summary .. '\n\nMade ' .. counted(recreated, 'album', 'albums')
                 .. ' again that Photos no longer had.'
         end
+        -- Whatever failed afterwards, these are marked and waiting to be published.
+        local missingPhotos = 0
+        for _ in pairs(run.missing or {}) do
+            missingPhotos = missingPhotos + 1
+        end
+        if missingPhotos > 0 then
+            summary = summary .. '\n\nPhotos no longer had the current copy of '
+                .. counted(missingPhotos, 'photo', 'photos') .. '. Publish to put '
+                .. (missingPhotos == 1 and 'it' or 'them') .. ' back.'
+        end
         if repointed > 0 then
             summary = summary .. '\n\nRe-linked ' .. counted(repointed, 'photo', 'photos')
                 .. ' that named an older copy.'

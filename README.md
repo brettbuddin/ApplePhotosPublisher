@@ -54,6 +54,8 @@ Lightroom only reports what changed, so an album can drift out of step with its 
 
 **Library > Plug-in Extras > Reconcile Apple Photos Albums** sets each album's photos to exactly what its collection holds. It reconciles the published collections selected in the panel, or every one of them, after asking, when nothing is selected. If an album was deleted in Photos, this makes it again. It will not do that when Photos is missing most of the photos Lightroom has published, since that usually means Photos is using a different library.
 
+Photos you published and then deleted in Photos are marked to be published again. Hidden photos count as deleted, since Photos does not show them to other apps. If you don't want one back, remove it from the collection in Lightroom.
+
 ### Removing Photos
 
 Removing a photo from a collection takes it out of that collection's album. The photo is only deleted from Apple Photos once no collection in the service still publishes it, so moving a photo between albums never destroys it.
