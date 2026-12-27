@@ -436,7 +436,7 @@ either way.
 in `<missing>` the ones Photos does not have.
 
 `recognize` changes nothing. It reports whether Photos holds at least half of the photos named,
-which is how reconcile tells the library it publishes to from another one.
+which is how the plugin tells the library it publishes to from another one.
 
 Removal needs at most two launches: `album remove` for the memberships, then the existing
 `delete` for orphaned assets. Only the second prompts.
@@ -483,8 +483,33 @@ album back. Otherwise reconcile fails for that collection and the run stops, sin
 would be the same for every collection after it. The message covers both causes: a different
 library, or photos deleted in Photos.
 
-A run with no album to make again never asks. Publishing does not make this check either. It
-still makes a missing album again, as described above.
+A run with no album to make again asks only when most of a collection's photos are missing.
+
+Publishing, removing photos and deleting a collection make the same check, each time and before
+anything else. There, taking "Photos does not have it" for "it was deleted" would do harm:
+
+- A publish would import new copies, record them and count the old ones as deleted, while the
+  real ones stayed in the other library with nothing naming them.
+- A removal would be acknowledged, and so would a deleted collection, with the photos and the
+  album still in the other library.
+
+When the library is not recognized the user is asked. Cancel changes nothing: a publish stops
+before rendering, a removal acknowledges no photo so that Lightroom keeps them for another try,
+and deleting a collection fails, which has Lightroom offer to put it back. Going ahead is
+possible because a library the user has emptied looks the same and could otherwise never be
+published to again.
+
+It costs one more launch of the helper, about half a second. `recognize` is a command of its own
+and not part of the others, since the library cannot sensibly change in between. A check that
+fails for any other reason stops nothing, because the command after it needs the same helper and
+the same access and reports the problem itself. With nothing published yet there is nothing to
+check and no launch. A rename does not check: there is no album to rename in the other library,
+and the real one gets the collection's name the next time it is published.
+
+Local identifiers belong to the library on one Mac. The same iCloud library on a new Mac gives
+every photo another one, so it is not recognized, and the question comes up on each publish until
+half of the sample has been published from there. Recording cloud identifiers as well would fix
+that, and is a separate piece of work.
 
 Reconcile is the repair for identifiers as well as membership. It sets the album to the assets
 its photos have, points every collection that drifted at the asset its photo holds, adopts a
@@ -647,6 +672,8 @@ Manual scenarios against a real library:
 - Delete the album in Photos, then rename its collection and remove a photo that another
   collection publishes, and confirm neither is refused.
 - Edit an album in Photos and run reconcile.
+- Switch Photos to another library, try a publish, a removal and deleting a collection, cancel
+  each time, switch back and confirm nothing has changed.
 - Delete a published photo in Photos and run reconcile, and confirm the summary counts it, it asks
   to be republished, and publishing puts it back in the album once.
 - Run reconcile with the built-in `Apple Photos` collection selected and confirm it says there

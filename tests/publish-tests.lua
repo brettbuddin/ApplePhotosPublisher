@@ -57,11 +57,15 @@ modules.LrApplication = { activeCatalog = function() return catalog end }
 modules.LrDialogs = { message = function(title, text)
     table.insert(dialogs, title)
     dialogText = text
-end, confirm = function(title)
+end, confirm = function(title, text)
     table.insert(dialogs, title)
+    dialogText = text
     return confirmAnswer
 end }
-modules.LrErrors = { throwUserError = function(message) error(message, 0) end }
+modules.LrErrors = {
+    throwUserError = function(message) error(message, 0) end,
+    throwCanceled = function() error('canceled', 0) end,
+}
 modules.LrTasks = { pcall = pcall, startAsyncTask = function(fn) fn() end }
 modules.LrFunctionContext = { callWithContext = function(_, fn) fn() end }
 modules.LrFileUtils = {
@@ -133,7 +137,8 @@ modules.LrXml = {
 local library = {}
 local memberships = {} -- asset identifier -> the album identifiers holding it
 local sentIds = {} -- the id of each photo in the last manifest
-local commands = {}
+local commands = {} -- what the helper was asked to do, other than checking the library
+local everything = {} -- the same with those checks
 local albums = {}
 local imported = 0
 local restoreFailure = '' -- extra XML on each imported photo's result
@@ -261,7 +266,8 @@ modulesByPath['lib/Shell'] = {
             shown = table.concat(arguments, ' ', 1, #arguments - 2)
             if #assets > 0 then shown = shown .. ' ' .. table.concat(assets, ' ') end
         end
-        table.insert(commands, shown)
+        table.insert(everything, shown)
+        if arguments[1] ~= 'recognize' then table.insert(commands, shown) end
         local xml
         if arguments[1] == 'delete' and duringDelete then duringDelete() end
         if arguments[1] == 'import' then
@@ -297,7 +303,9 @@ modulesByPath['lib/Shell'] = {
                 and '<collectionResult><status>success</status></collectionResult>'
                 or '<collectionResult><status>error</status>'
                     .. '<errorCode>LIBRARY_NOT_RECOGNIZED</errorCode></collectionResult>'
-        elseif arguments[2] ~= 'ensure' and albums[arguments[4]] == false then
+        elseif arguments[2] ~= 'ensure' and arguments[2] ~= 'delete'
+            and albums[arguments[4]] == false then
+            -- Deleting one that is gone already is no failure, and making one is the point.
             xml = '<collectionResult><status>error</status><errorCode>ALBUM_NOT_FOUND</errorCode>'
                 .. '</collectionResult>'
         elseif arguments[2] ~= 'ensure' and albums[arguments[4]] == 'broken' then
@@ -426,7 +434,7 @@ local function newCatalog(collections, activeSources)
     end
     yielding('catalog', catalog)
     for _, collection in ipairs(collections) do collection.catalog = catalog end
-    commands = {}
+    commands, everything = {}, {}
 end
 
 --- Publish photos to a collection, every one of them rendering to the same path.
@@ -630,12 +638,12 @@ provider.deletePhotosFromPublishedCollection({}, { 'both' },
 assert(#acknowledged == 1 and library.both, 'the photo leaves the collection and stays in Photos')
 provider.renamePublishedCollection({}, { remoteId = 'deleted-album', name = 'Found' })
 
-commands = {}
+commands, everything = {}, {}
 local repaired = modulesByPath['lib/Albums'].reconcile(lost)
 assert(repaired.status == 'success' and lost.remoteId == 'made-album')
 -- Before making it again, it asks whether Photos still has the catalog's photos.
-assert(table.concat(commands, '|') == 'album sync --identifier deleted-album both|recognize both'
-    .. '|album ensure --name=Lost|album sync --identifier made-album both', table.concat(commands, '|'))
+assert(table.concat(everything, '|') == 'album sync --identifier deleted-album both|recognize both'
+    .. '|album ensure --name=Lost|album sync --identifier made-album both', table.concat(everything, '|'))
 assert(repaired.recreated, 'the caller is told the album had to be made again')
 
 -- The menu action says so, since an album coming back should not be a surprise.
@@ -678,8 +686,8 @@ do
 
     newCatalog({ empty, full, wiped })
     dofile(ROOT .. 'ReconcileAlbums.lua')
-    assert(table.concat(commands, '|') == 'album sync --identifier real-2'
-        .. '|recognize elsewhere-1 elsewhere-2 elsewhere-3', table.concat(commands, '|'))
+    assert(table.concat(everything, '|') == 'album sync --identifier real-2'
+        .. '|recognize elsewhere-1 elsewhere-2 elsewhere-3', table.concat(everything, '|'))
     assert(unchanged(), 'every collection keeps the album it has in its own library')
     assert(dialogs[#dialogs] == 'Some albums could not be reconciled')
     assert(dialogText == 'Updated 0 albums in Apple Photos to match Lightroom.\n\n'
@@ -710,10 +718,10 @@ do
     library = { ['elsewhere-3'] = true }
     newCatalog({ empty, full, wiped }, { wiped })
     dofile(ROOT .. 'ReconcileAlbums.lua')
-    assert(table.concat(commands, '|') == 'album sync --identifier real-3 elsewhere-3'
+    assert(table.concat(everything, '|') == 'album sync --identifier real-3 elsewhere-3'
         .. '|recognize elsewhere-1 elsewhere-2 elsewhere-3|recognize elsewhere-3'
         .. '|album ensure --name=Wiped|album sync --identifier made-album elsewhere-3',
-        table.concat(commands, '|'))
+        table.concat(everything, '|'))
 end
 
 -- The sample is an even share from every collection, spread through each one. A run with no
@@ -731,22 +739,22 @@ do
         { newPublishedPhoto(newPhoto('small-1'), 'small-1') }, 'small-album')
     newCatalog({ big, small }, { big })
     dofile(ROOT .. 'ReconcileAlbums.lua')
-    local sample = commands[2]
+    local sample = everything[2]
     assert(select(2, sample:gsub('%S+', '')) == 52, sample)
     assert(sample:find('^recognize big%-1 big%-6 ') and sample:find(' big%-246 small%-1$'), sample)
     assert(big.remoteId == 'made-album')
 
     newCatalog({ small }, { small })
     dofile(ROOT .. 'ReconcileAlbums.lua')
-    assert(table.concat(commands, '|') == 'album sync --identifier small-album small-1',
-        table.concat(commands, '|'))
+    assert(table.concat(everything, '|') == 'album sync --identifier small-album small-1',
+        table.concat(everything, '|'))
 
     local default = newCollection('Apple Photos',
         { newPublishedPhoto(newPhoto('small-1'), 'small-1') })
     function default:getCollectionInfoSummary() return { isDefaultCollection = true } end
     newCatalog({ default }, { default })
     dofile(ROOT .. 'ReconcileAlbums.lua')
-    assert(#commands == 0 and dialogs[#dialogs] == 'Nothing to reconcile')
+    assert(#everything == 0 and dialogs[#dialogs] == 'Nothing to reconcile')
 end
 
 -- Any other failure is still a failure, and must leave a superseded copy something can name.
@@ -1503,6 +1511,91 @@ do
     assert(Assets.identifier(photo) == 'live' and row.edited and other.edited and library.live)
 end
 print('PASS: reconcile keeps the last copy of a photo and asks for it to be published again')
+
+-- On another library everything published is missing, which is not the same as deleted. Publishing,
+-- removing and deleting a collection each ask first, and stopping there changes nothing.
+do
+    local QUESTION = 'Is Photos using the right library?'
+    local photo, beside, collection, rows
+    local function elsewhere(answer)
+        library, memberships, albums = {}, {}, { ['real-album'] = false }
+        photo, beside = newPhoto('real-1'), newPhoto('real-2')
+        rows = { newPublishedPhoto(photo, 'real-1'), newPublishedPhoto(beside, 'real-2') }
+        rows[1].edited = true
+        collection = newCollection('Real', rows, 'real-album')
+        newCatalog({ collection })
+        confirmAnswer, dialogs = answer, {}
+    end
+    local function untouched()
+        assert(#dialogs == 1 and dialogs[1] == QUESTION, table.concat(dialogs, ' | '))
+        assert(table.concat(everything, '|') == 'recognize real-1 real-2', table.concat(everything, '|'))
+        assert(Assets.identifier(photo) == 'real-1' and Assets.identifier(beside) == 'real-2')
+        assert(rows[1].remoteId == 'real-1' and rows[1].edited and collection.remoteId == 'real-album')
+        assert(next(library) == nil and catalog.leftoverCopies == nil)
+    end
+    local acknowledged
+    local function remove()
+        acknowledged = 0
+        provider.deletePhotosFromPublishedCollection({}, { 'real-1' },
+            function() acknowledged = acknowledged + 1 end, collection.localIdentifier)
+    end
+    local function deleteCollection()
+        provider.deletePublishedCollection({}, { remoteId = 'real-album',
+            publishedCollection = collection, photoIds = { 'real-1', 'real-2' } })
+    end
+
+    elsewhere('cancel')
+    local ok, raised = pcall(publish, collection, { photo })
+    assert(not ok and raised == 'canceled', tostring(raised))
+    untouched()
+    elsewhere('cancel')
+    remove()
+    assert(acknowledged == 0, 'Lightroom keeps it in the collection')
+    untouched()
+    elsewhere('cancel')
+    ok, raised = pcall(deleteCollection)
+    assert(not ok and raised == 'Nothing was deleted from Apple Photos.', tostring(raised))
+    untouched()
+
+    -- A library the user has emptied looks the same, so going ahead has to work.
+    elsewhere('ok')
+    local copy = publish(collection, { photo })[1]
+    assert(not copy.failure and library[copy.recorded] and Assets.identifier(photo) == copy.recorded)
+    elsewhere('ok')
+    remove()
+    assert(acknowledged == 1 and Assets.identifier(photo) == nil)
+    elsewhere('ok')
+    deleteCollection()
+    assert(Assets.identifier(photo) == nil and Assets.identifier(beside) == nil)
+
+    -- Half of the photos being there is the right library, and nobody is asked anything.
+    elsewhere('cancel')
+    library['real-2'] = true
+    assert(not publish(collection, { photo })[1].failure and #dialogs == 0)
+    elsewhere('cancel')
+    library['real-2'] = true
+    remove()
+    assert(acknowledged == 1 and #dialogs == 0)
+
+    -- With nothing published there is nothing to tell a library by, and nothing to launch.
+    local fresh = newCollection('Fresh', {})
+    newCatalog({ fresh })
+    assert(not publish(fresh, { newPhoto() })[1].failure and #dialogs == 0)
+    assert(#everything == 1 and everything[1]:find('^import'), table.concat(everything, '|'))
+    newCatalog({ newCollection('Gone', { newPublishedPhoto(newPhoto('x'), 'x') }), fresh })
+    provider.deletePublishedCollection({}, { publishedCollection = fresh, photoIds = {} })
+    assert(#everything == 0 and #dialogs == 0, 'nor for a collection with nothing in Photos')
+
+    -- A check that fails some other way says nothing about the library.
+    elsewhere('cancel')
+    local Importer = modulesByPath['lib/Importer']
+    local recognize = Importer.recognizeLibrary
+    Importer.recognizeLibrary = function() return { status = 'error', errorCode = 'HELPER_CRASHED' } end
+    assert(not publish(collection, { photo })[1].failure and #dialogs == 0)
+    Importer.recognizeLibrary = recognize
+    confirmAnswer, albums = 'ok', {}
+end
+print('PASS: nothing is published, removed or deleted on a library that looks wrong without asking')
 
 -- Everything above ran with this being watched for.
 assert(#badYields == 0, 'inside a plain pcall: ' .. table.concat(badYields, ', '))

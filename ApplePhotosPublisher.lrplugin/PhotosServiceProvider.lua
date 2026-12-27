@@ -84,6 +84,34 @@ local function tryBookkeeping(what, fn, ...)
     return value
 end
 
+--- Whether to go ahead, which is asked only when Photos does not look like the library that
+--- was published to.
+---
+--- Asked and not refused outright, because a library the user has emptied looks the same, and
+--- so does an iCloud library on a new Mac, where every photo has a new identifier. Neither
+--- could be published to again.
+---
+--- A check that could not be made does not stop anything. What comes next needs the same
+--- helper and the same access, and reports what is wrong with them itself.
+---
+--- @param index table An index from `Albums.buildIndex`
+--- @param verb string The button that goes ahead, such as 'Publish Anyway'
+--- @param consequence string What going ahead does if this is the wrong library
+--- @return boolean
+local function libraryAccepted(index, verb, consequence)
+    if not Importer.isLibraryUnrecognized(Albums.recognizeLibrary(index)) then
+        return true
+    end
+    local accepted = LrDialogs.confirm('Is Photos using the right library?',
+        'Photos has few of the photos Lightroom has published. That usually means it is using a '
+        .. 'different library. If it is, cancel, switch Photos back and try again.\n\n'
+        .. consequence .. ' Go ahead only if you deleted those photos in Photos, or if this is '
+        .. 'a new Mac.', verb) == 'ok'
+    logger:info('Photos does not look like the library that was published to, and the user chose '
+        .. (accepted and 'to go ahead' or 'to stop'))
+    return accepted
+end
+
 --- A list of identifiers that keeps its order and refuses duplicates.
 ---
 --- Several of a photo's identifiers can be the same one, and the helper is handed a list
@@ -578,6 +606,14 @@ function provider.processRenderedPhotos(functionContext, exportContext)
         }
     end)
 
+    -- Before anything is rendered. A photo is published once its identifier is recorded, so
+    -- stopping here leaves all of them as they were.
+    if not libraryAccepted(index, 'Publish Anyway', 'Publishing to a different library imports '
+            .. 'these photos there, and leaves the copies in the other one with nothing to '
+            .. 'replace or delete them.') then
+        LrErrors.throwCanceled()
+    end
+
     -- Decide reuse before rendering begins, since skipRender is only honored until then.
     -- A photo whose asset is already current keeps it: re-importing would cost a render, an
     -- import and a delete to arrive back where it started, and it is the act of replacing an
@@ -744,6 +780,13 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
         deletedCallback(photoID)
     end
 
+    if not libraryAccepted(index, 'Remove Anyway', 'Removing these photos now takes them out of '
+            .. 'Lightroom\'s collection, and leaves them in the other library with nothing to '
+            .. 'delete them.') then
+        -- None were passed to deletedCallback, so Lightroom keeps them for another try.
+        return
+    end
+
     local removals = newIdentifierList()
     local deletions = newIdentifierList()
     local forget = {}
@@ -877,6 +920,14 @@ function provider.deletePublishedCollection(publishSettings, info)
 
     -- A collection published before albums existed has photos in Photos but no album.
     local hadAlbum = info.remoteId and info.remoteId ~= ''
+    if (hadAlbum or #(info.photoIds or {}) > 0) and not libraryAccepted(index, 'Delete Anyway',
+            'Deleting the collection now leaves its album and photos in the other library, with '
+            .. 'nothing to delete them.') then
+        failCollectionOperation({ status = Importer.STATUS_ERROR,
+            errorCode = 'LIBRARY_NOT_RECOGNIZED',
+            errorMessage = 'Nothing was deleted from Apple Photos.' },
+            'delete the album from Apple Photos')
+    end
     if hadAlbum then
         requireSuccess(Importer.deleteAlbum(info.remoteId),
             'delete the album from Apple Photos')

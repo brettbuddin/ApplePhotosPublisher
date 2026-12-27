@@ -66,6 +66,12 @@ That gives two outcomes worth knowing. A photo published only through a collecti
 
 Moving an album in Photos is up to you and does not break anything. Lightroom decides where an album is first created, from the collection's place in the panel, and leaves it alone afterwards.
 
+### Using More Than One Photos Library
+
+The plugin works with the library Photos is using at the time. Before it publishes, removes photos or deletes a collection, it checks that Photos has at least half of a sample of the photos Lightroom has published. If it doesn't, Photos is probably using a different library, and the plugin asks before going on. Cancel, switch Photos back to the library you publish to and try again.
+
+You will also be asked after moving to a new Mac, even with the same iCloud library, because Photos identifies photos differently on each Mac. Going ahead there imports new copies of the photos you publish.
+
 ### Photos Library Access
 
 The first time you publish, macOS asks whether **Apple Photos Publisher for Lightroom Classic** may access your Photos library. Choose **Full Access**. The plugin's bundled helper app owns this permission. It requires access to previously published photos and their albums so it can replace photos and preserve album memberships.

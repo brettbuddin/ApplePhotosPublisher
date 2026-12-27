@@ -95,11 +95,13 @@ end
 --- @param catalog LrCatalog The active catalog
 --- @return table Index with byPhoto, byAsset, collections and photos
 function M.buildIndex(catalog)
-    local index = { collections = 0, photos = 0, byPhoto = {}, byAsset = {} }
+    local index = { collections = 0, photos = 0, byPhoto = {}, byAsset = {}, assets = {} }
 
     for _, service in ipairs(catalog:getPublishServices(_PLUGIN.id)) do
         for _, collection in ipairs(M.allCollections(service)) do
             index.collections = index.collections + 1
+            local assets = {}
+            table.insert(index.assets, assets)
             for _, publishedPhoto in ipairs(collection:getPublishedPhotos()) do
                 local photo = publishedPhoto:getPhoto()
                 local key = photo.localIdentifier
@@ -119,6 +121,7 @@ function M.buildIndex(catalog)
                 })
 
                 if remoteId and remoteId ~= '' then
+                    table.insert(assets, remoteId)
                     local holder = index.byAsset[remoteId]
                     if not holder then
                         holder = { photo = photo, keys = {} }
@@ -450,10 +453,10 @@ end
 
 --- Check that Photos is on the library this catalog has been publishing to.
 ---
---- A missing album is made again on the understanding that it was deleted, and on a different
---- library every album is missing: making them again there would replace each collection's
---- record of its real album, which would then be unmanaged and gain a second album beside it
---- once the library was back.
+--- On another library everything published is missing, which is also what it looks like when it
+--- was deleted. Taken for that, a publish leaves the real copies behind and imports new ones, a
+--- removal counts as done while the photo is still there, and an album made again replaces the
+--- collection's record of its real one.
 ---
 --- Which library this is, is a question about the library, so it is answered from the whole
 --- catalog: an even share of photos from every collection, spread through each one. The
@@ -461,44 +464,38 @@ end
 --- library leaves a photo there, and albums are no evidence at all, being what is deleted in
 --- the right library and made again in the wrong one.
 ---
---- @param catalog LrCatalog The active catalog
+--- @param index table An index from `buildIndex`
 --- @return table The helper's result: success when Photos holds enough of the sample, or
 ---     when no photo has been published yet
-function M.recognizeLibrary(catalog)
+function M.recognizeLibrary(index)
     local lists = {}
-    for _, service in ipairs(catalog:getPublishServices(_PLUGIN.id)) do
-        for _, collection in ipairs(M.allCollections(service)) do
-            local publishedPhotos = collection:getPublishedPhotos()
-            if #publishedPhotos > 0 then
-                table.insert(lists, publishedPhotos)
-            end
+    for _, assets in ipairs(index.assets) do
+        if #assets > 0 then
+            table.insert(lists, assets)
         end
     end
 
-    local assets, seen = {}, {}
+    local sample, seen = {}, {}
     local share = #lists > 0 and math.ceil(WITNESS_PHOTOS / #lists) or 0
-    for _, publishedPhotos in ipairs(lists) do
-        for _, publishedPhoto in ipairs(spread(publishedPhotos, share)) do
-            local identifier = Assets.identifier(publishedPhoto:getPhoto())
-                or publishedPhoto:getRemoteId()
-            if identifier and identifier ~= '' and not seen[identifier]
-                and #assets < WITNESS_PHOTOS then
+    for _, assets in ipairs(lists) do
+        for _, identifier in ipairs(spread(assets, share)) do
+            if not seen[identifier] and #sample < WITNESS_PHOTOS then
                 seen[identifier] = true
-                table.insert(assets, identifier)
+                table.insert(sample, identifier)
             end
         end
     end
 
-    return Importer.recognizeLibrary(assets)
+    return Importer.recognizeLibrary(sample)
 end
 
 --- Whether Photos is on the library the catalog publishes to, asked once per run.
 --- @param run table State shared by the collections of one reconcile run
---- @param catalog LrCatalog The active catalog
+--- @param index table An index from `buildIndex`
 --- @return table A helper result
-local function recognizeOnce(run, catalog)
+local function recognizeOnce(run, index)
     if run.recognized == nil then
-        run.recognized = M.recognizeLibrary(catalog)
+        run.recognized = M.recognizeLibrary(index)
     end
     return run.recognized
 end
@@ -511,11 +508,11 @@ end
 --- getting its album back.
 ---
 --- @param run table State shared by the collections of one reconcile run
---- @param catalog LrCatalog The active catalog
+--- @param index table An index from `buildIndex`
 --- @param identifiers table The assets this collection's album should hold
 --- @return table A helper result: success to go ahead, anything else to give back as it is
-local function mayRemakeAlbum(run, catalog, identifiers)
-    local recognized = recognizeOnce(run, catalog)
+local function mayRemakeAlbum(run, index, identifiers)
+    local recognized = recognizeOnce(run, index)
     if not Importer.isLibraryUnrecognized(recognized) or #identifiers == 0 then
         return recognized
     end
@@ -684,7 +681,7 @@ function M.reconcile(collection, run)
     if Importer.isAlbumMissing(result) then
         -- Deleted in Photos, unless Photos is on another library, where every album is
         -- missing and a new one would take the real one's place in the catalog.
-        local allowed = mayRemakeAlbum(run, catalog, wantedAssets(places))
+        local allowed = mayRemakeAlbum(run, index, wantedAssets(places))
         if allowed.status ~= Importer.STATUS_SUCCESS then
             return allowed
         end
@@ -709,7 +706,7 @@ function M.reconcile(collection, run)
     -- Photos was on another leaves an album there, with nearly all of its photos missing. Taking
     -- those for deleted would have the whole collection published again.
     if (#places - #wantedAssets(places)) * 2 > #places then
-        local recognized = recognizeOnce(run, catalog)
+        local recognized = recognizeOnce(run, index)
         if recognized.status ~= Importer.STATUS_SUCCESS then
             return { status = recognized.status, errorCode = recognized.errorCode,
                 errorMessage = recognized.errorMessage, recreated = recreated }

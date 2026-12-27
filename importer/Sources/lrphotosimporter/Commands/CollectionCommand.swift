@@ -119,8 +119,8 @@ enum LibraryRecognition {
 
 /// Checks that Photos is on the library Lightroom has been publishing to.
 ///
-/// Run before a reconcile makes a missing album again, with a sample of the photos the
-/// catalog has recorded. Changes nothing itself.
+/// Run with a sample of the photos the catalog has recorded, before anything that would take a
+/// photo or an album Photos does not have for one that was deleted. Changes nothing itself.
 struct RecognizeCommand: AsyncParsableCommand {
     static var configuration = CommandConfiguration(
         commandName: "recognize",
