@@ -355,14 +355,20 @@ local function newCatalog(collections, activeSources)
     function catalog:getPropertyForPlugin(_, key) return self[key] end
     function catalog:setPropertyForPlugin(_, key, value) self[key] = value end
     function catalog:getActiveSources() return activeSources or {} end
-    function catalog:withWriteAccessDo(_, fn) fn() end
     -- As the SDK has it: a busy catalog raises unless the call says how long to wait, and a
     -- wait that runs out returns 'aborted' without running anything.
+    function catalog:withWriteAccessDo(_, fn, timeoutParams)
+        return self:withPrivateWriteAccessDo(fn, timeoutParams)
+    end
     function catalog:withPrivateWriteAccessDo(fn, timeoutParams)
         if self.busy and not (timeoutParams and timeoutParams.timeout) then
             error('blocked by another write access call')
         end
         if self.busy == 'for good' then return 'aborted' end
+        if self.busy == 'for one write' then
+            self.busy = nil
+            return 'aborted'
+        end
         fn()
         return 'executed'
     end
@@ -372,7 +378,7 @@ local function newCatalog(collections, activeSources)
 end
 
 --- Publish photos to a collection, every one of them rendering to the same path.
-local function publish(collection, photos)
+local function publish(collection, photos, onRecorded)
     local renditions = {}
     for _, photo in ipairs(photos) do
         local rendition = { photo = photo, destinationPath = '/tmp/IMG_0001.jpg' }
@@ -381,7 +387,10 @@ local function publish(collection, photos)
             assert(not self.skipped)
             return true, self.destinationPath
         end
-        function rendition:recordPublishedPhotoId(value) self.recorded = value end
+        function rendition:recordPublishedPhotoId(value)
+            self.recorded = value
+            if onRecorded then onRecorded(value) end
+        end
         function rendition:recordPublishedPhotoUrl() end
         function rendition:uploadFailed(message) self.failure = message end
         table.insert(renditions, rendition)
@@ -924,7 +933,7 @@ Leftovers.delete(catalog, index, { 'e1' })
 assert(catalog.leftoverCopies == 'e1', 'recorded once the catalog was free')
 catalog.busy, logLines = 'for good', {}
 Leftovers.delete(catalog, index, { 'f1' })
-assert(table.concat(logLines, '\n'):find('(f1 e1 were not deleted): aborted', 1, true),
+assert(table.concat(logLines, '\n'):find('(f1 e1 were not deleted): Lightroom was busy', 1, true),
     table.concat(logLines, '\n'))
 catalog.busy, deleteFailure = nil, nil
 print('PASS: the record of old copies survives overlapping, failed and delayed writes')
@@ -1065,6 +1074,112 @@ do
     assert(#dialogs == 1 and dialogs[1] == 'Nothing to reconcile', table.concat(dialogs, ' | '))
 end
 print('PASS: reconciling everything asks only about collections with an album')
+
+-- A write to the catalog waits its turn, and the photo and the collection always end up
+-- naming the same asset, whether or not the turn comes.
+do
+    local photo = newPhoto('v1')
+    local row, other = newPublishedPhoto(photo, 'v1'), newPublishedPhoto(photo, 'v1')
+    local shared = newPhoto('shared')
+    local target = newCollection('Busy', { row }, 'busy-album')
+    row.edited, other.edited = true, true
+    library = { v1 = true, shared = true }
+    memberships = { v1 = { ['busy-album'] = true, ['other-album'] = true } }
+    newCatalog({ target, newCollection('Other', { other, newPublishedPhoto(shared, 'shared') },
+        'other-album') })
+
+    -- For good: nothing counts as published, the reused photo included. The new copy is the
+    -- one that goes, and the reused asset, which is still its photo's own, does not.
+    catalog.busy, logLines, dialogs = 'for good', {}, {}
+    local before = imported
+    local failed, reused = (table.unpack or unpack)(publish(target, { photo, shared }))
+    assert(imported == before + 1 and reused.skipped)
+    assert(not failed.recorded and failed.failure:find('Lightroom was busy', 1, true), failed.failure)
+    assert(library.v1 and not library['imported-' .. imported], 'the old copy stays and the new one goes')
+    assert(library.shared and Assets.identifier(shared) == 'shared')
+    assert(Assets.identifier(photo) == 'v1' and row.remoteId == 'v1' and other.remoteId == 'v1')
+    assert(row.edited and other.edited and #dialogs == 0)
+
+    -- Refusing to delete the new copy while the catalog is busy leaves the log to name it.
+    deleteFailure, logLines = 'USER_CANCELLED', {}
+    failed = publish(target, { photo })[1]
+    assert(failed.failure and library['imported-' .. imported])
+    assert(table.concat(logLines, '\n'):find('(imported-' .. imported .. ' were not deleted)', 1, true))
+    deleteFailure = nil
+
+    -- Free again straight after, no other collection is sent to the copy being deleted.
+    catalog.busy, dialogs = 'for one write', {}
+    failed = publish(target, { photo })[1]
+    assert(failed.failure and not catalog.busy and not library['imported-' .. imported])
+    assert(other.remoteId == 'v1' and other.edited and library.v1 and #dialogs == 0)
+
+    -- Free again within the wait, the same publish goes through and starts from a clean slate.
+    catalog.busy = true
+    local done = publish(target, { photo, shared })
+    assert(not done[1].failure and done[1].recorded == 'imported-' .. imported)
+    assert(Assets.identifier(photo) == done[1].recorded and other.remoteId == done[1].recorded)
+    assert(done[2].recorded == 'shared')
+    assert(not library.v1 and library[done[1].recorded] and not other.edited)
+end
+print('PASS: a publish that cannot be recorded fails whole, and the next one starts clean')
+
+-- The photo is written before Lightroom is told it is published, so being stopped between the
+-- two leaves the photo ahead of the collection. The next publish repairs that.
+do
+    local photo = newPhoto('v1')
+    local row, other = newPublishedPhoto(photo, 'v1'), newPublishedPhoto(photo, 'v1')
+    row.edited = true
+    library, memberships = { v1 = true }, {}
+    local target = newCollection('Stopped', { row }, 'stopped-album')
+    newCatalog({ target, newCollection('Other', { other }, 'other-album') })
+    local wrote
+    local set = photo.setPropertyForPlugin
+    function photo:setPropertyForPlugin(...)
+        wrote = true
+        return set(self, ...)
+    end
+    local seen = {}
+    local result = publish(target, { photo }, function(value)
+        table.insert(seen, wrote and Assets.identifier(photo) == value)
+    end)[1]
+    assert(#seen == 1 and seen[1], 'the photo has the asset by the time the collection is told')
+    -- Lightroom puts what was recorded on the collection; here it never got to.
+    assert(row.remoteId == 'v1' and result.recorded == Assets.identifier(photo))
+    local again = publish(target, { photo })[1]
+    assert(not again.failure and library[again.recorded] and other.remoteId == again.recorded)
+    assert(Assets.identifier(photo) == again.recorded and not library[result.recorded])
+end
+print('PASS: a photo is written before the collection is told')
+
+-- Reconciling with the catalog busy is a failure for each collection that needed a write, in
+-- the summary with the rest, and no more than one album is made for each.
+do
+    local drifted = newPhoto('new')
+    library = { new = true, old = true, fine = true }
+    local stale = newPublishedPhoto(drifted, 'old')
+    local unmade = newCollection('Unmade', { newPublishedPhoto(newPhoto('fine'), 'fine') })
+    newCatalog({ unmade, newCollection('Drifted', { stale }, 'drifted-album'),
+        newCollection('Fine', { newPublishedPhoto(newPhoto('fine'), 'fine') }, 'fine-album') })
+    catalog.busy, dialogs = 'for good', {}
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogs[#dialogs] == 'Some albums could not be reconciled', table.concat(dialogs, ' | '))
+    assert(dialogText:find('Updated 1 album ', 1, true), dialogText)
+    assert(dialogText:find('Unmade: Lightroom was busy', 1, true), dialogText)
+    assert(dialogText:find('a new, empty album called "Unmade"', 1, true), dialogText)
+    assert(dialogText:find('Drifted: Lightroom was busy', 1, true), dialogText)
+    local ensured = 0
+    for _, command in ipairs(commands) do
+        ensured = ensured + (command:find('^album ensure') and 1 or 0)
+    end
+    assert(ensured == 1 and not unmade.remoteId)
+    assert(library.old and stale.remoteId == 'old', 'a copy something still names is not deleted')
+
+    catalog.busy = nil
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogs[#dialogs] == 'Albums reconciled', dialogText)
+    assert(unmade.remoteId and stale.remoteId == 'new' and not library.old)
+end
+print('PASS: a catalog too busy to write to is one failure for each album it touches')
 
 -- Everything above ran with this being watched for.
 assert(#badYields == 0, 'inside a plain pcall: ' .. table.concat(badYields, ', '))

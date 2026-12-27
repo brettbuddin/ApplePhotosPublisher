@@ -148,10 +148,31 @@ imports the batch and sets membership in one invocation.
 4. Build the manifest with the album block and the photo list.
 5. On success, call `exportSession:recordRemoteCollectionId(album.identifier)` and
    `recordRemoteCollectionUrl('photos:albums?albumUuid=' .. uuid)`.
-6. Write the catalog: the asset onto each photo, the new identifier out to the other
-   collections, then delete the superseded assets. One transaction each, and none of them able
-   to abort the publish, because stopping before the deletes leaves duplicates in Photos with
-   nothing left to remember them by. Deletes that were refused or failed are recorded.
+6. Write the asset onto each photo, then tell Lightroom each photo is published, which puts
+   the asset on the collection. If the photos cannot be written, the batch has failed: every
+   photo is reported as failed, the new assets are deleted and the ones they would have
+   replaced stay.
+7. Write the new identifier out to the other collections, then delete the superseded assets.
+   Neither is able to abort the publish, because stopping before the deletes leaves duplicates
+   in Photos with nothing left to remember them by. Deletes that were refused or failed are
+   recorded.
+
+### Catalog writes
+
+Only one thing can write to the catalog at a time. Without a timeout, Lightroom raises the
+moment something else is writing. With one it waits, and when the wait runs out it returns
+`aborted` and skips the write without raising. `lib/Catalog.lua` waits 30 seconds and raises in
+either case, so a write that did not happen is never taken for one that did. Each write is one
+transaction for the whole batch.
+
+The photo is written before the collection because only that order can be repaired. A
+collection naming an asset its photo does not would have the next publish take the older asset
+for the photo's own and delete the newer one. A photo ahead of its collection, which is what
+being stopped between the two leaves, is put right by the next publish or reconcile.
+
+Reconcile reports a write that fails against the collection it was for and goes on to the next.
+If that write was recording a new album, nothing knows of the album, so the message asks the
+user to delete it.
 
 ### Lifecycle callbacks to implement
 

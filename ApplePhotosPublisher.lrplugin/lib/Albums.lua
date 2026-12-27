@@ -13,8 +13,11 @@
     disagreement, let alone repair it. Assets.lua has the rest of that story.
 ]]
 
+local LrTasks = import 'LrTasks'
+
 local pluginLoad = require 'PluginModuleLoader'
 local Assets = pluginLoad 'lib/Assets'
+local Catalog = pluginLoad 'lib/Catalog'
 local Importer = pluginLoad 'lib/Importer'
 local Leftovers = pluginLoad 'lib/Leftovers'
 local Trace = pluginLoad 'lib/Trace'
@@ -180,10 +183,9 @@ end
 
 --- The asset the plugin last knew this photo by.
 ---
---- The identifier on the photo, falling back to whatever its collections hold. A publish
---- records the collection before the photo, so that is the one direction in which the two can
---- be left out of step, and the fallback is what keeps a photo in that state from being
---- republished as though it had never been in Photos at all: its album memberships and
+--- The identifier on the photo, falling back to whatever its collections hold. The fallback is
+--- for a photo published before the asset moved onto the photo. It keeps such a photo from
+--- being republished as though it had never been in Photos at all: its album memberships and
 --- favorite status are read off this.
 ---
 --- @param index table An index from `buildIndex`
@@ -320,8 +322,7 @@ function M.syncIdentifiers(catalog, repoints)
     --
     -- One transaction for the whole batch: a republish of a large collection would otherwise
     -- open one per photo and bury everything else on the undo stack.
-    local finish = Trace.start('catalog.write', { what = 'update identifiers', count = #repoints })
-    local answer = catalog:withWriteAccessDo('Update Photos identifiers', function()
+    Catalog.write(catalog, 'Update Photos identifiers', function()
         for _, repoint in ipairs(repoints) do
             repoint.publishedPhoto:setRemoteId(repoint.identifier)
             if repoint.url then
@@ -335,7 +336,6 @@ function M.syncIdentifiers(catalog, repoints)
             repoint.publishedPhoto:setEditedFlag(repoint.needsPublish == true)
         end
     end)
-    finish({ answer = answer })
 
     return #repoints
 end
@@ -353,14 +353,11 @@ function M.markForRepublish(catalog, publishedPhotos)
     if #publishedPhotos == 0 then
         return 0
     end
-    local finish = Trace.start('catalog.write',
-        { what = 'mark to republish', count = #publishedPhotos })
-    local answer = catalog:withWriteAccessDo('Mark photos to republish', function()
+    Catalog.write(catalog, 'Mark photos to republish', function()
         for _, publishedPhoto in ipairs(publishedPhotos) do
             publishedPhoto:setEditedFlag(true)
         end
     end)
-    finish({ answer = answer })
     return #publishedPhotos
 end
 
@@ -556,19 +553,40 @@ function M.reconcile(collection, run)
         end
     end
 
+    local recreated = false
+
+    --- Write to the catalog. One that fails is this collection's failure and no reason to stop
+    --- the ones after it, so it is handed back in place of being raised.
+    --- @param consequence string What the user is left with when it fails
+    --- @return table|nil A result to give back, or nil when it was written
+    local function failedWrite(consequence, fn, ...)
+        local ok, err = LrTasks.pcall(fn, ...)
+        if ok then
+            return nil
+        end
+        return {
+            status = 'error',
+            errorCode = 'CATALOG_WRITE_FAILED',
+            errorMessage = tostring(err) .. ' ' .. consequence,
+            recreated = recreated,
+        }
+    end
+
     --- Make the album and record it on the collection.
     --- @return table The helper's result, with the identifier on success
     local function createAlbum()
         local ensured = Importer.ensureAlbum(name, nil)
-        if ensured.status == Importer.STATUS_SUCCESS then
-            local finish = Trace.start('catalog.write',
-                { what = 'record album', collection = name, album = ensured.identifier })
-            local answer = catalog:withWriteAccessDo('Record Photos album', function()
-                collection:setRemoteId(ensured.identifier)
-            end)
-            finish({ answer = answer })
+        if ensured.status ~= Importer.STATUS_SUCCESS then
+            return ensured
         end
-        return ensured
+        logger:info('Made an album for ' .. name .. ' -> ' .. tostring(ensured.identifier))
+        -- Nothing would know of the album if it could not be recorded, and the next publish or
+        -- reconcile makes another, so the user is told to clear this one away.
+        return failedWrite('Photos has a new, empty album called "' .. name .. '" that Lightroom '
+                .. 'could not take note of. Delete it in Photos, then reconcile again.',
+            Catalog.write, catalog, 'Record Photos album', function()
+                collection:setRemoteId(ensured.identifier)
+            end) or ensured
     end
 
     local albumIdentifier = collection:getRemoteId()
@@ -590,7 +608,6 @@ function M.reconcile(collection, run)
 
     logger:info('Reconciling ' .. name .. ' (' .. #identifiers .. ' photos)')
     local result = Importer.syncAlbum(albumIdentifier, identifiers)
-    local recreated = false
     if Importer.isAlbumMissing(result) then
         -- Deleted in Photos, unless Photos is on another library, where every album is
         -- missing and a new one would take the real one's place in the catalog.
@@ -617,15 +634,24 @@ function M.reconcile(collection, run)
 
     -- Only once the album is right. Re-pointing drops the last reference to a superseded
     -- copy, so failing after it would leave that copy with nothing able to name it.
+    local consequence = 'The album is up to date, but Lightroom could not take note of which '
+        .. 'copies its photos use. Reconcile again.'
     if #adoptions > 0 then
-        logger:info('Adopted ' .. Assets.record(catalog, adoptions) .. ' identifiers onto photos')
+        local failed = failedWrite(consequence, Assets.record, catalog, adoptions)
+        if failed then
+            return failed
+        end
+        logger:info('Adopted ' .. #adoptions .. ' identifiers onto photos')
     end
     if #repoints > 0 then
         for _, repoint in ipairs(repoints) do
             repoint.url = M.assetUrl(albumIdentifier, repoint.identifier)
         end
-        logger:info('Re-pointed ' .. M.syncIdentifiers(catalog, repoints) .. ' photos ('
-            .. M.describeRepoints(repoints) .. ')')
+        local failed = failedWrite(consequence, M.syncIdentifiers, catalog, repoints)
+        if failed then
+            return failed
+        end
+        logger:info('Re-pointed ' .. #repoints .. ' photos (' .. M.describeRepoints(repoints) .. ')')
     end
 
     result.adopted = #adoptions

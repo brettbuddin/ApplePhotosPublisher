@@ -55,6 +55,7 @@ local function called(command)
     return nil
 end
 
+loaded['lib/Catalog'] = dofile('ApplePhotosPublisher.lrplugin/lib/Catalog.lua')
 local Assets = dofile('ApplePhotosPublisher.lrplugin/lib/Assets.lua')
 loaded['lib/Assets'] = Assets
 loaded['lib/Leftovers'] = dofile('ApplePhotosPublisher.lrplugin/lib/Leftovers.lua')

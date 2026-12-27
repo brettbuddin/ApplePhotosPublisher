@@ -15,6 +15,7 @@
 ]]
 
 local pluginLoad = require 'PluginModuleLoader'
+local Catalog = pluginLoad 'lib/Catalog'
 local Time = pluginLoad 'lib/Time'
 local Trace = pluginLoad 'lib/Trace'
 
@@ -44,6 +45,8 @@ end
 --- publishing" straight after a successful publish. Photos whose asset did not change are
 --- left alone for the same reason: the timestamp alone was enough to keep it happening.
 ---
+--- Raises when the catalog cannot be written to, having changed nothing.
+---
 --- @param catalog LrCatalog The active catalog
 --- @param updates table Array of {photo, identifier}
 --- @return number How many photos were written
@@ -69,14 +72,12 @@ function M.record(catalog, updates)
     end
 
     local now = Time.nowISO8601()
-    local finish = Trace.start('catalog.write', { what = 'record assets', count = #pending })
-    local answer = catalog:withPrivateWriteAccessDo(function()
+    Catalog.privateWrite(catalog, 'Record assets', function()
         for _, update in ipairs(pending) do
             update.photo:setPropertyForPlugin(_PLUGIN, M.PROP_IDENTIFIER, update.identifier)
             update.photo:setPropertyForPlugin(_PLUGIN, M.PROP_SYNC_DATE, now)
         end
     end)
-    finish({ answer = answer })
     return #pending
 end
 
@@ -99,14 +100,12 @@ function M.forget(catalog, photos)
         end)
     end
 
-    local finish = Trace.start('catalog.write', { what = 'forget assets', count = #photos })
-    local answer = catalog:withPrivateWriteAccessDo(function()
+    Catalog.privateWrite(catalog, 'Forget assets', function()
         for _, photo in ipairs(photos) do
             photo:setPropertyForPlugin(_PLUGIN, M.PROP_IDENTIFIER, nil)
             photo:setPropertyForPlugin(_PLUGIN, M.PROP_SYNC_DATE, nil)
         end
     end)
-    finish({ answer = answer })
     return #photos
 end
 

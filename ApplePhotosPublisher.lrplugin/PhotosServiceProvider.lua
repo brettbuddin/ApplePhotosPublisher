@@ -282,9 +282,10 @@ end
 --- The batch carries its album, so the helper creates the album, imports the photos and
 --- sets their membership within the single launch publishing already costs.
 ---
---- Nothing is written to the catalog here. Every photo's outcome is collected instead and
---- applied afterwards in one transaction each, which keeps a large republish to a single
---- undo entry rather than one per photo.
+--- Nothing is written to the catalog here, and Lightroom is not told that any photo is
+--- published. Every photo's outcome is collected instead and applied afterwards in one
+--- transaction each, which keeps a large republish to a single undo entry rather than one per
+--- photo.
 ---
 --- @param progressScope LrProgressScope Active progress scope for cancellation and status
 --- @param renditionPhotos table Array of {rendition, photo, path, previousIdentifier, reuseIdentifier}
@@ -335,12 +336,14 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
             local result = batchResult.results[rp.id]
 
             if result and result.status == 'success' then
-                rp.rendition:recordPublishedPhotoId(result.localIdentifier)
-                rp.rendition:recordPublishedPhotoUrl(result.url)
-
                 -- The photo now has this asset, whatever any collection thinks.
-                table.insert(outcome.updates,
-                    { photo = rp.photo, identifier = result.localIdentifier })
+                table.insert(outcome.updates, {
+                    photo = rp.photo,
+                    identifier = result.localIdentifier,
+                    url = result.url,
+                    rendition = rp.rendition,
+                    reused = result.reused,
+                })
 
                 -- Everything else the plugin held for this photo is a leftover: the version
                 -- just replaced, and any copy a collection had drifted onto.
@@ -441,6 +444,43 @@ local function importPhotoBatch(progressScope, renditionPhotos, context)
     end
 
     return outcome, batchResult.album
+end
+
+--- Record the assets a batch came to, on the photos and then on the collection.
+---
+--- In that order, because only the photo's half can be refused. A collection naming an asset
+--- its photo does not would have the next publish take the older one for the photo's own, and
+--- delete the newer. The other way round is what `Albums.staleEntries` looks for and repairs.
+---
+--- When the photos cannot be written, the batch is turned into one that failed: Lightroom is
+--- told so for every photo, the new copies are the ones to delete, and the copies they would
+--- have replaced stay. The catalog is as it was, so the next publish starts clean.
+---
+--- @param catalog LrCatalog The active catalog
+--- @param outcome table The outcome of the batch import, changed in place when it fails
+local function recordAssets(catalog, outcome)
+    local ok, err = LrTasks.pcall(Assets.record, catalog, outcome.updates)
+    if ok then
+        for _, update in ipairs(outcome.updates) do
+            update.rendition:recordPublishedPhotoId(update.identifier)
+            update.rendition:recordPublishedPhotoUrl(update.url)
+        end
+        return
+    end
+
+    logger:error('Could not record the assets on the photos, so none of them count as '
+        .. 'published: ' .. tostring(err))
+    outcome.superseded = {}
+    for _, update in ipairs(outcome.updates) do
+        update.rendition:uploadFailed('The photo could not be recorded as published. '
+            .. tostring(err))
+        -- A reused asset was in Photos before this and is still the photo's own.
+        if not update.reused then
+            table.insert(outcome.superseded, update.identifier)
+        end
+    end
+    outcome.repoints = {}
+    outcome.incomplete = {}
 end
 
 --- Say which photos are missing from an album or lost their favorite status.
@@ -636,8 +676,7 @@ function provider.processRenderedPhotos(functionContext, exportContext)
     -- The catalog writes, each in one transaction, and each unable to take the publish down
     -- with it. Identifiers go out to the other collections before the assets they were
     -- holding are deleted.
-    local recorded = tryBookkeeping('record the assets on the photos',
-        Assets.record, catalog, outcome.updates)
+    recordAssets(catalog, outcome)
     if #outcome.forget > 0 then
         tryBookkeeping('forget assets that are no longer in Photos',
             Assets.forget, catalog, outcome.forget)
@@ -653,14 +692,7 @@ function provider.processRenderedPhotos(functionContext, exportContext)
         end
     end
 
-    if recorded then
-        deleteOldVersions(progressScope, catalog, index, outcome.superseded)
-    elseif #outcome.superseded > 0 then
-        -- Deleting them now would take away the only assets the catalog can still name.
-        -- Duplicates in Photos are recoverable; that is not.
-        logger:error('Keeping ' .. #outcome.superseded
-            .. ' replaced assets, since their photos could not be updated')
-    end
+    deleteOldVersions(progressScope, catalog, index, outcome.superseded)
     reportIncomplete(outcome)
 
     progressScope:done()

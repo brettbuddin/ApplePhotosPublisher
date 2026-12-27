@@ -11,6 +11,7 @@
 local LrTasks = import 'LrTasks'
 
 local pluginLoad = require 'PluginModuleLoader'
+local Catalog = pluginLoad 'lib/Catalog'
 local Importer = pluginLoad 'lib/Importer'
 local Trace = pluginLoad 'lib/Trace'
 local logger = pluginLoad 'lib/Logger'
@@ -19,9 +20,6 @@ local M = {}
 
 --- Catalog property holding the identifiers, separated by spaces, which they never contain.
 M.PROP_LEFTOVERS = 'leftoverCopies'
-
---- How long to wait for the catalog before giving up on writing the list, in seconds.
-local WRITE_TIMEOUT = 10
 
 --- Split the stored value into identifiers.
 --- @param value string|nil The catalog property
@@ -56,39 +54,36 @@ end
 --- own in that time, which a stale list would wipe out.
 ---
 --- Never raises: this runs at the end of a publish that has otherwise succeeded. LrTasks.pcall
---- because the write gate yields. The gate is given time, because without a timeout it raises
---- the moment anything else is writing to the catalog.
+--- because the write yields.
 ---
 --- @param catalog LrCatalog The active catalog
 --- @param gone table Set of identifiers that no longer need deleting
 --- @param failed table Array of identifiers that were not deleted
 local function update(catalog, gone, failed)
-    local finish = Trace.start('catalog.write', { what = 'update leftovers', failed = failed })
-    local ok, outcome = LrTasks.pcall(function()
-        return catalog:withPrivateWriteAccessDo(function()
-            local identifiers, seen = {}, {}
-            local function keep(identifier)
-                if not gone[identifier] and not seen[identifier] then
-                    seen[identifier] = true
-                    table.insert(identifiers, identifier)
-                end
-            end
-            for _, identifier in ipairs(failed) do
-                keep(identifier)
-            end
-            for _, identifier in ipairs(
-                parse(catalog:getPropertyForPlugin(_PLUGIN, M.PROP_LEFTOVERS))) do
-                keep(identifier)
-            end
-            catalog:setPropertyForPlugin(_PLUGIN, M.PROP_LEFTOVERS,
-                #identifiers > 0 and table.concat(identifiers, ' ') or nil)
-        end, { timeout = WRITE_TIMEOUT })
+    local identifiers, seen = {}, {}
+    local function keep(identifier)
+        if not gone[identifier] and not seen[identifier] then
+            seen[identifier] = true
+            table.insert(identifiers, identifier)
+        end
+    end
+    local ok, err = LrTasks.pcall(Catalog.privateWrite, catalog, 'Update old copies', function()
+        for _, identifier in ipairs(failed) do
+            keep(identifier)
+        end
+        for _, identifier in ipairs(
+            parse(catalog:getPropertyForPlugin(_PLUGIN, M.PROP_LEFTOVERS))) do
+            keep(identifier)
+        end
+        catalog:setPropertyForPlugin(_PLUGIN, M.PROP_LEFTOVERS,
+            #identifiers > 0 and table.concat(identifiers, ' ') or nil)
     end)
-    finish({ answer = tostring(outcome), left = Trace.enabled() and M.list(catalog) or nil })
-    if not ok or outcome == 'aborted' then
+    if ok then
+        Trace.log('leftovers.left', { identifiers = identifiers })
+    else
         logger:error('Could not update the list of copies left to delete'
             .. (#failed > 0 and (' (' .. table.concat(failed, ' ') .. ' were not deleted)') or '')
-            .. ': ' .. tostring(outcome))
+            .. ': ' .. tostring(err))
     end
 end
 
