@@ -137,7 +137,8 @@ local commands = {}
 local albums = {}
 local imported = 0
 local restoreFailure = '' -- extra XML on each imported photo's result
-local crashAfter -- how many photos the helper imports before dying
+local crashAfter -- how many photos the helper imports before dying, or 'before the album'
+local albumsMade = 0 -- how many albums imports have made
 local deleteFailure -- error code deletions fail with
 local duringDelete -- what else happens while a deletion waits on Photos and the user
 local launchError -- raised by the launcher once the helper has run
@@ -167,7 +168,20 @@ local function runImport(manifestPath, journalPath)
     file:close()
     local album
     for _, block in ipairs(manifest.children) do
-        if block:name() == 'album' then album = childText(block, 'identifier') end
+        if block:name() == 'album' then
+            -- As the helper does: an album that is not recorded, or not there, is made, and it
+            -- is in the journal before anything is imported.
+            album = childText(block, 'identifier')
+            if crashAfter == 'before the album' then
+                journal:close()
+                return nil
+            end
+            if not album or albums[album] == false then
+                albumsMade = albumsMade + 1
+                album = 'batch-made-' .. albumsMade
+            end
+            journal:write('album ' .. album .. '\n')
+        end
     end
     local results = {}
     sentIds = {}
@@ -217,7 +231,9 @@ local function runImport(manifestPath, journalPath)
     if crashed then journal:write('cut-sho') end
     journal:close()
     if crashed then return nil end
-    return '<batchImportResult><status>success</status><results>' .. table.concat(results)
+    return '<batchImportResult><status>success</status>'
+        .. (album and '<album><identifier>' .. album .. '</identifier></album>' or '')
+        .. '<results>' .. table.concat(results)
         .. '</results></batchImportResult>'
 end
 
@@ -412,6 +428,8 @@ local function publish(collection, photos, onRecorded)
     end
     local session = {
         countRenditions = function() return #renditions end,
+        recordRemoteCollectionId = function(_, id) collection.remoteId = id end,
+        recordRemoteCollectionUrl = function(_, url) collection.remoteUrl = url end,
         renditions = function() return ipairs(renditions) end,
     }
     provider.processRenderedPhotos(nil, {
@@ -814,6 +832,46 @@ publish(batch, { n2, n3 })
 crashAfter, deleteFailure = nil, nil
 assert(catalog.leftoverCopies == 'imported-' .. imported, catalog.leftoverCopies)
 print('PASS: a crash partway through a publish leaves no duplicates')
+
+-- The album was made before the first photo, so a batch that dies on a collection's first
+-- publish has one too. It is recorded, or the next publish would make another beside it. The
+-- same goes for one made in place of an album deleted in Photos.
+for _, recorded in ipairs({ false, 'deleted-album' }) do
+    library, memberships, albums = {}, {}, { ['deleted-album'] = false }
+    local photos = { newPhoto(), newPhoto() }
+    local fresh = newCollection('Fresh', {}, recorded or nil)
+    newCatalog({ fresh })
+    local before = albumsMade
+    crashAfter = 1
+    local failed = publish(fresh, photos)
+    crashAfter = nil
+    assert(failed[1].failure and failed[2].failure)
+    local made = 'batch-made-' .. (before + 1)
+    assert(fresh.remoteId == made and fresh.remoteUrl:find(made, 1, true), tostring(fresh.remoteId))
+    assert(commands[#commands] == 'delete imported-' .. imported,
+        'only the photo is deleted: ' .. commands[#commands])
+    assert(next(library) == nil)
+
+    local again = publish(fresh, photos)
+    assert(albumsMade == before + 1 and fresh.remoteId == made, 'one album, used twice')
+    for _, rendition in ipairs(again) do
+        assert(not rendition.failure and memberships[rendition.recorded][made])
+    end
+end
+
+-- One that dies before it has an album leaves what the collection had, and so does a later
+-- failure on a collection whose album is fine.
+for _, when in ipairs({ 'before the album', 0 }) do
+    library, albums = {}, {}
+    local settled = newCollection('Settled', {}, 'settled-album')
+    newCatalog({ settled })
+    crashAfter = when
+    assert(publish(settled, { newPhoto() })[1].failure)
+    crashAfter = nil
+    assert(settled.remoteId == 'settled-album')
+end
+albums = {}
+print('PASS: a batch that fails keeps the album it made')
 
 -- Reconciling everything asks first, because it takes out photos added by hand.
 library = { solo = true }

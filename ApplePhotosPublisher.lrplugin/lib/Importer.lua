@@ -276,20 +276,26 @@ local function withAssetsFile(arguments, identifiers, run)
     return result
 end
 
---- Read and remove the helper's list of what it imported.
---- @return table Array of Photos local identifiers
+--- Read and remove the helper's list of what it put in Photos.
+--- @return table {album, assets}: the album the batch went into, or nil when it had none or the
+---     helper never got that far, and an array of the assets it imported
 local function takeJournal(path)
-    local identifiers = {}
+    local journal = { assets = {} }
     local file = io.open(path, 'r')
     if file then
         -- Whole lines only: a helper that died writing one leaves it without its newline.
-        for identifier in file:read('*a'):gmatch('([^\n]+)\n') do
-            table.insert(identifiers, identifier)
+        for line in file:read('*a'):gmatch('([^\n]+)\n') do
+            local album = line:match('^album (.+)$')
+            if album then
+                journal.album = album
+            else
+                table.insert(journal.assets, line)
+            end
         end
         file:close()
         LrFileUtils.delete(path)
     end
-    return identifiers
+    return journal
 end
 
 --- Import multiple photos into Apple Photos in a single batch.
@@ -307,7 +313,8 @@ end
 ---     is left out for a reused photo, which has no rendered file.
 --- @param album table|nil {identifier, name} album to file the batch into
 --- @return table Result table with status, results keyed by id, album, or errorCode/errorMessage.
----     An error also has stranded, the assets the helper imported before it failed.
+---     An error also has stranded, the assets the helper imported before it failed, and still
+---     has album when the helper had got as far as finding or making one.
 function M.importPhotos(photos, album)
     if #photos == 0 and not album then
         return {
@@ -343,12 +350,12 @@ function M.importPhotos(photos, album)
     -- Read once, here. Taking it away is also what tells a helper the launcher lost track
     -- of, and which is still running, to stop after the photo it is on.
     local journal = takeJournal(journalPath)
-    Trace.log('helper.journal', { identifiers = journal })
+    Trace.log('helper.journal', { album = journal.album, identifiers = journal.assets })
     if not ok then
         -- Nobody is handed these now, so the log is the only record of them.
-        if #journal > 0 then
+        if #journal.assets > 0 then
             logger:error('Launching the helper raised after it had imported '
-                .. table.concat(journal, ' ') .. ', which are left in Photos')
+                .. table.concat(journal.assets, ' ') .. ', which are left in Photos')
         end
         error(launchStatus, 0)
     end
@@ -362,7 +369,13 @@ function M.importPhotos(photos, album)
     local result = XML.parseBatchImportResult(output or '')
     checkProcessResult(result, launchStatus, output, diagnostics, termination)
     if result.status ~= STATUS_SUCCESS then
-        result.stranded = journal
+        result.stranded = journal.assets
+        if journal.album and not result.album then
+            result.album = {
+                identifier = journal.album,
+                created = journal.album ~= album.identifier,
+            }
+        end
     end
     return result
 end

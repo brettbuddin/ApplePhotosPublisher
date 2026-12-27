@@ -657,7 +657,8 @@ function provider.processRenderedPhotos(functionContext, exportContext)
     })
 
     -- Record where Photos put things, so the next publish finds the same album rather than
-    -- building another one beside it.
+    -- building another one beside it. A batch that failed can have made one too, and Lightroom
+    -- takes it whatever became of the photos.
     if album and album.identifier then
         exportContext.exportSession:recordRemoteCollectionId(album.identifier)
         local uuid = Albums.albumUuid(album.identifier)

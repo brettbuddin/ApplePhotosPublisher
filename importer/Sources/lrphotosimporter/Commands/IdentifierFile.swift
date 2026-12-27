@@ -16,10 +16,13 @@ enum IdentifierFile {
     }
 }
 
-/// A running list of the assets a batch has imported.
+/// A running list of what a batch has put in the library.
 ///
 /// Results are only printed once the whole batch is done, so without this a helper that dies
-/// partway leaves photos in the library that the plugin never hears about.
+/// partway leaves photos and an album in the library that the plugin never hears about.
+///
+/// One line each: `album <identifier>` for the album, when there is one, and then a bare
+/// identifier for every asset. Identifiers have no spaces in them, so the two cannot be confused.
 struct ImportJournal {
     private let path: String
     private let handle: FileHandle
@@ -47,10 +50,19 @@ struct ImportJournal {
 
     /// Adds an asset that is now in the library.
     func record(_ identifier: String) {
+        write(identifier)
+    }
+
+    /// Names the album the batch goes into, whether it was found or has just been made.
+    func recordAlbum(_ identifier: String) {
+        write("album " + identifier)
+    }
+
+    private func write(_ line: String) {
         do {
-            try handle.write(contentsOf: Data((identifier + "\n").utf8))
+            try handle.write(contentsOf: Data((line + "\n").utf8))
         } catch {
-            Self.warn("Could not journal \(identifier): \(error.localizedDescription)")
+            Self.warn("Could not journal \(line): \(error.localizedDescription)")
         }
     }
 

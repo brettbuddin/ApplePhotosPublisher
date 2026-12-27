@@ -101,7 +101,10 @@ What follows from keying on the photo instead:
   That is harmless: Photos does not prompt about an asset it does not have.
 - Failed batches. The helper lists each asset in a journal file as it is imported, because its
   results only appear once the batch is done. If it fails partway, the journaled assets are
-  deleted like superseded ones, and the next publish imports the whole batch again. The plugin
+  deleted like superseded ones, and the next publish imports the whole batch again. The journal
+  starts with the album, which is made before anything is imported. The plugin records it on the
+  collection as it would after a successful batch, so the next publish uses that album and does
+  not make a second one with the same name. The plugin
   takes the journal away when it stops waiting for the helper. A helper still running then,
   which happens only when the plugin has lost track of it, finds the journal gone before its
   next photo and stops there. The photo it was on still lands, unreported.
