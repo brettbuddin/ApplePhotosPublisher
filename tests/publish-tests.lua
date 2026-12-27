@@ -1617,6 +1617,24 @@ do
 end
 print('PASS: a success that names no copy deletes none')
 
+-- The default collection can still carry the identifier of an album from before it stopped having
+-- one. That album is nobody's to rename or delete.
+do
+    library, albums = { kept = true }, {}
+    local photo = newPhoto('kept')
+    local default = newCollection('Apple Photos', { newPublishedPhoto(photo, 'kept') }, 'stale-album')
+    function default:getCollectionInfoSummary() return { isDefaultCollection = true } end
+    newCatalog({ default })
+    provider.renamePublishedCollection({},
+        { isDefaultCollection = true, remoteId = 'stale-album', name = 'Renamed' })
+    assert(#everything == 0, table.concat(everything, '|'))
+    provider.deletePublishedCollection({}, { isDefaultCollection = true, remoteId = 'stale-album',
+        publishedCollection = default, photoIds = { 'kept' } })
+    assert(table.concat(commands, '|') == 'delete kept', table.concat(commands, '|'))
+    assert(not library.kept and Assets.identifier(photo) == nil, 'its photos are still its own')
+end
+print('PASS: an identifier left on the default collection leads to no album')
+
 -- Everything above ran with this being watched for.
 assert(#badYields == 0, 'inside a plain pcall: ' .. table.concat(badYields, ', '))
 print('PASS: nothing that can yield is called inside a plain pcall')

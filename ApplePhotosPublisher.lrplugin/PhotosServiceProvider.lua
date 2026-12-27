@@ -891,8 +891,10 @@ end
 --- @param info table Lifecycle info, including remoteId and the new name
 function provider.renamePublishedCollection(publishSettings, info)
     Diagnostics.traceInfo('collection.rename', info)
-    if not info.remoteId or info.remoteId == '' then
-        -- Never published, so Photos has nothing under this name yet.
+    if info.isDefaultCollection or not info.remoteId or info.remoteId == '' then
+        -- Never published, so Photos has nothing under this name yet. The default collection
+        -- can carry an identifier from before it stopped having an album, and that album is
+        -- not the plugin's to rename any more.
         return
     end
 
@@ -928,8 +930,9 @@ function provider.deletePublishedCollection(publishSettings, info)
     local catalog = LrApplication.activeCatalog()
     local index = Albums.buildIndex(catalog)
 
-    -- A collection published before albums existed has photos in Photos but no album.
-    local hadAlbum = info.remoteId and info.remoteId ~= ''
+    -- A collection published before albums existed has photos in Photos but no album. The
+    -- default collection has none either, whatever identifier it still carries.
+    local hadAlbum = not info.isDefaultCollection and info.remoteId and info.remoteId ~= ''
     if (hadAlbum or #(info.photoIds or {}) > 0) and not libraryAccepted(index, 'Delete Anyway',
             'Deleting the collection now leaves its album and photos in the other library, with '
             .. 'nothing to delete them.') then
