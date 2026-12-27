@@ -42,7 +42,7 @@ Collections you add are mirrored as albums in Apple Photos.
 
 The built-in **Apple Photos** collection is the exception and gets no album. Publishing there means "put this in my Photos library without filing it anywhere". Use it for photos you want in Photos but not organized, and use collections for the ones you want gathered into albums.
 
-Renaming a collection renames its album. Deleting one deletes the album but keeps the photos, unless no other collection still publishes them.
+Renaming a collection renames its album. An album you rename in Photos gets its collection's name back the next time you publish to it. Deleting one deletes the album but keeps the photos, unless no other collection still publishes them.
 
 A photo added to a second collection keeps the asset it already has rather than being imported again, so both albums show the same photo and neither collection is left pointing at a replaced version.
 

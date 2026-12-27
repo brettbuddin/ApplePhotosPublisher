@@ -322,15 +322,16 @@ Moving a collection in Photos does not change its `localIdentifier`, which is wh
 records, so the linkage survives. The probe confirmed this rather than assuming it: it moved
 an album into a folder and back out, re-fetching it by the same identifier each time.
 
-### Album titles drift one way
+### Album titles follow the collection
 
-`ensureAlbum` finds an album by its recorded identifier and uses it as it is, without checking
-that its title still matches the collection. So a rename in Lightroom reaches Photos, but a
-rename in Photos is never corrected, and for the default collection there is no Lightroom-side
-rename available at all.
+`ensureAlbum` finds an album by its recorded identifier, and gives it the collection's name if
+its title is another. So a rename in Lightroom reaches Photos at once, and a rename in Photos
+lasts until the next publish to that collection. Renames are silent, so this costs nothing to
+do each time. The price is overriding a rename the user made in Photos deliberately.
 
-Enforcing the title on every publish would make Lightroom authoritative and is cheap, since
-renames are silent. The cost is overriding a rename the user made in Photos deliberately.
+A rename that Photos does not allow, or that fails, is a warning in the log and nothing more.
+The album is the right one whatever it is called, and it is tried again on the next publish.
+Reconciling does not look at the title.
 
 ### Deleting a collection costs a dialog
 
@@ -608,9 +609,8 @@ album selected, confirmed by eye because no API reports it back. So
 ### Settled in the panel
 
 The built-in default collection cannot be renamed. Lightroom enforces that itself, so the
-`Apple Photos` album keeps its name unless it is renamed in Photos, which nothing in
-Lightroom will ever undo. See
-[Album titles drift one way](#album-titles-drift-one-way).
+panel entry stays `Apple Photos`. It has no album, so there is no title to keep. See
+[Album titles follow the collection](#album-titles-follow-the-collection).
 
 ## Work breakdown
 

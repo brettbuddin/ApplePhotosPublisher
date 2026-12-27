@@ -1,33 +1,46 @@
 import Foundation
 import Photos
 
+/// Keeping an album's title the same as its collection's name.
+///
+/// Apart from the PhotoKit plumbing so it can be tested directly.
+enum AlbumTitle {
+
+    /// Renames an album whose title is no longer its collection's name.
+    ///
+    /// Renames only ever travel from Lightroom to Photos, so without this an album renamed in
+    /// Photos would keep that name forever. Lightroom is the authority on titles the same way
+    /// it is on membership.
+    ///
+    /// Never throws. The album is the right one whatever it is called, and the photos going
+    /// into it matter more than its name, so a rename that does not happen is only a warning.
+    /// It is tried again on the next publish.
+    static func enforce(
+        _ title: String, current: String?, renamable: Bool, rename: () async throws -> Void
+    ) async {
+        guard current != title else { return }
+        let was = current ?? "untitled"
+        guard renamable else {
+            warn("Photos does not allow renaming the album \(was) to \(title)")
+            return
+        }
+        do {
+            try await rename()
+        } catch {
+            warn("Could not rename the album \(was) to \(title): \(error.localizedDescription)")
+        }
+    }
+
+    private static func warn(_ message: String) {
+        FileHandle.standardError.write(Data(("Warning: " + message + "\n").utf8))
+    }
+}
+
 /// Album management, mirroring Lightroom's published collections into Photos.
 ///
 /// Lives apart from the asset operations in ``PhotoKitAccessor`` because the two have little
 /// to do with each other: these only ever touch containers, never the photos inside them.
 extension PhotoKitAccessor {
-
-    /// Fetch a folder by its local identifier
-    /// Rename a container back to its collection's name when the two have diverged.
-    ///
-    /// Renames only ever travel from Lightroom to Photos, so without this a container renamed
-    /// inside Photos would keep that name forever. Lightroom is the authority on titles the
-    /// same way it is on membership. A rename Photos refuses is reported rather than
-    /// swallowed, since it means the mirror is wrong.
-    private func enforce(
-        title: String, on collection: PHCollection, _ rename: () async throws -> Void
-    ) async throws {
-        guard collection.localizedTitle != title else { return }
-        guard collection.canPerform(.rename) else {
-            // Nothing to be done about a container Photos will not let us rename, and the
-            // batch is more important than its name.
-            let msg = "Warning: Photos does not allow renaming "
-                + "\(collection.localizedTitle ?? collection.localIdentifier) to \(title)\n"
-            FileHandle.standardError.write(Data(msg.utf8))
-            return
-        }
-        try await rename()
-    }
 
     /// Creates a container and returns its identifier, mapping failures to one error.
     private func create(
@@ -79,7 +92,9 @@ extension PhotoKitAccessor {
 
     func ensureAlbum(identifier: String?, name: String) async throws -> CollectionRef {
         if let identifier, let found = await fetchAlbum(withIdentifier: identifier) {
-            try await enforce(title: name, on: found) {
+            await AlbumTitle.enforce(
+                name, current: found.localizedTitle, renamable: found.canPerform(.rename)
+            ) {
                 try await self.renameAlbum(identifier: found.localIdentifier, to: name)
             }
             return CollectionRef(identifier: found.localIdentifier, created: false)
