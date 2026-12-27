@@ -16,6 +16,7 @@
 
 local pluginLoad = require 'PluginModuleLoader'
 local Time = pluginLoad 'lib/Time'
+local Trace = pluginLoad 'lib/Trace'
 
 local M = {}
 
@@ -57,13 +58,25 @@ function M.record(catalog, updates)
         return 0
     end
 
+    for _, update in ipairs(pending) do
+        Trace.log('asset.record', function()
+            return {
+                photo = update.photo.localIdentifier,
+                from = M.identifier(update.photo),
+                to = update.identifier,
+            }
+        end)
+    end
+
     local now = Time.nowISO8601()
-    catalog:withPrivateWriteAccessDo(function()
+    local finish = Trace.start('catalog.write', { what = 'record assets', count = #pending })
+    local answer = catalog:withPrivateWriteAccessDo(function()
         for _, update in ipairs(pending) do
             update.photo:setPropertyForPlugin(_PLUGIN, M.PROP_IDENTIFIER, update.identifier)
             update.photo:setPropertyForPlugin(_PLUGIN, M.PROP_SYNC_DATE, now)
         end
     end)
+    finish({ answer = answer })
     return #pending
 end
 
@@ -80,12 +93,20 @@ function M.forget(catalog, photos)
     if #photos == 0 then
         return 0
     end
-    catalog:withPrivateWriteAccessDo(function()
+    for _, photo in ipairs(photos) do
+        Trace.log('asset.forget', function()
+            return { photo = photo.localIdentifier, from = M.identifier(photo) }
+        end)
+    end
+
+    local finish = Trace.start('catalog.write', { what = 'forget assets', count = #photos })
+    local answer = catalog:withPrivateWriteAccessDo(function()
         for _, photo in ipairs(photos) do
             photo:setPropertyForPlugin(_PLUGIN, M.PROP_IDENTIFIER, nil)
             photo:setPropertyForPlugin(_PLUGIN, M.PROP_SYNC_DATE, nil)
         end
     end)
+    finish({ answer = answer })
     return #photos
 end
 

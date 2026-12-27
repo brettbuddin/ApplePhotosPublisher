@@ -16,6 +16,7 @@ local LrXml = import 'LrXml'
 
 local pluginLoad = require 'PluginModuleLoader'
 local Shell = pluginLoad 'lib/Shell'
+local Trace = pluginLoad 'lib/Trace'
 local XML = pluginLoad 'lib/XML'
 
 local logger = pluginLoad 'lib/Logger'
@@ -166,6 +167,16 @@ local function getAppPath()
     return LrPathUtils.child(binDir, 'Apple Photos Publisher for Lightroom Classic.app')
 end
 
+--- Launch the helper. Takes and returns what `Shell.executeAppWithOutput` does.
+local function launch(appPath, arguments)
+    local finish = Trace.start('helper', { arguments = arguments })
+    local launchStatus, output, diagnostics, termination =
+        Shell.executeAppWithOutput(appPath, arguments)
+    -- What it wrote is in the log already.
+    finish({ launchStatus = launchStatus, termination = termination })
+    return launchStatus, output, diagnostics, termination
+end
+
 --- Write an identifier tag only when there is one, since an empty value would read as a
 --- real identifier on the other side rather than "never published".
 local function optionalTag(builder, name, value)
@@ -252,6 +263,7 @@ local function withAssetsFile(arguments, identifiers, run)
             errorMessage = 'Failed to write the list of photos: ' .. err,
         }
     end
+    Trace.log('helper.assets', { command = arguments, identifiers = identifiers })
     table.insert(arguments, '--assets-from')
     table.insert(arguments, path)
     -- The file goes whether or not the helper could be run. LrTasks.pcall because launching
@@ -315,18 +327,23 @@ function M.importPhotos(photos, album)
     end
     logger:info('Written manifest to: ' .. manifestPath)
     logger:info('Manifest contains ' .. #photos .. ' photos')
+    Trace.log('helper.album', album or {})
+    for _, photo in ipairs(photos) do
+        Trace.log('helper.photo', photo)
+    end
 
     local journalPath = manifestPath .. '.journal'
     local appPath = getAppPath()
     logger:info('Launching batch import via Launch Services: ' .. appPath)
     -- LrTasks.pcall, so that the manifest and the journal go even if the launch raises.
     local ok, launchStatus, output, diagnostics, termination = LrTasks.pcall(
-        Shell.executeAppWithOutput, appPath,
+        launch, appPath,
         { 'import', '--manifest', manifestPath, '--journal', journalPath })
     LrFileUtils.delete(manifestPath)
     -- Read once, here. Taking it away is also what tells a helper the launcher lost track
     -- of, and which is still running, to stop after the photo it is on.
     local journal = takeJournal(journalPath)
+    Trace.log('helper.journal', { identifiers = journal })
     if not ok then
         -- Nobody is handed these now, so the log is the only record of them.
         if #journal > 0 then
@@ -370,8 +387,7 @@ function M.deletePhotos(identifiers)
     logger:info('Launching delete via Launch Services: ' .. appPath)
 
     return withAssetsFile({ 'delete' }, identifiers, function(arguments)
-        local launchStatus, output, diagnostics, termination =
-            Shell.executeAppWithOutput(appPath, arguments)
+        local launchStatus, output, diagnostics, termination = launch(appPath, arguments)
         if diagnostics and diagnostics ~= '' then
             logger:info('Delete diagnostics:\n' .. diagnostics)
         end
@@ -398,7 +414,7 @@ local function runCollectionCommand(label, arguments)
     local appPath = getAppPath()
     logger:info('Launching ' .. label .. ' via Launch Services: ' .. appPath)
 
-    local launchStatus, output, diagnostics, termination = Shell.executeAppWithOutput(appPath, arguments)
+    local launchStatus, output, diagnostics, termination = launch(appPath, arguments)
     if diagnostics and diagnostics ~= '' then
         logger:info(label .. ' diagnostics:\n' .. diagnostics)
     end

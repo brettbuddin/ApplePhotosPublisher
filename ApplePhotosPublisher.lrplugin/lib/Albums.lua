@@ -17,6 +17,7 @@ local pluginLoad = require 'PluginModuleLoader'
 local Assets = pluginLoad 'lib/Assets'
 local Importer = pluginLoad 'lib/Importer'
 local Leftovers = pluginLoad 'lib/Leftovers'
+local Trace = pluginLoad 'lib/Trace'
 local logger = pluginLoad 'lib/Logger'
 
 local M = {}
@@ -300,6 +301,18 @@ function M.syncIdentifiers(catalog, repoints)
         return 0
     end
 
+    for _, repoint in ipairs(repoints) do
+        Trace.log('repoint', function()
+            return {
+                photo = repoint.publishedPhoto:getPhoto().localIdentifier,
+                collection = repoint.name,
+                from = repoint.publishedPhoto:getRemoteId(),
+                to = repoint.identifier,
+                needsPublish = repoint.needsPublish,
+            }
+        end)
+    end
+
     -- The ordinary gate, despite the SDK reference saying setRemoteId may be called from
     -- withPrivateWriteAccessDo. Lightroom rejects that with "setRemoteIdForRemotePhoto: must
     -- be called from within a withWriteAccessDo block". Clearing the edited flag in the same
@@ -307,7 +320,8 @@ function M.syncIdentifiers(catalog, repoints)
     --
     -- One transaction for the whole batch: a republish of a large collection would otherwise
     -- open one per photo and bury everything else on the undo stack.
-    catalog:withWriteAccessDo('Update Photos identifiers', function()
+    local finish = Trace.start('catalog.write', { what = 'update identifiers', count = #repoints })
+    local answer = catalog:withWriteAccessDo('Update Photos identifiers', function()
         for _, repoint in ipairs(repoints) do
             repoint.publishedPhoto:setRemoteId(repoint.identifier)
             if repoint.url then
@@ -321,6 +335,7 @@ function M.syncIdentifiers(catalog, repoints)
             repoint.publishedPhoto:setEditedFlag(repoint.needsPublish == true)
         end
     end)
+    finish({ answer = answer })
 
     return #repoints
 end
@@ -338,11 +353,14 @@ function M.markForRepublish(catalog, publishedPhotos)
     if #publishedPhotos == 0 then
         return 0
     end
-    catalog:withWriteAccessDo('Mark photos to republish', function()
+    local finish = Trace.start('catalog.write',
+        { what = 'mark to republish', count = #publishedPhotos })
+    local answer = catalog:withWriteAccessDo('Mark photos to republish', function()
         for _, publishedPhoto in ipairs(publishedPhotos) do
             publishedPhoto:setEditedFlag(true)
         end
     end)
+    finish({ answer = answer })
     return #publishedPhotos
 end
 
@@ -502,6 +520,15 @@ function M.reconcile(collection, run)
         local photo = publishedPhoto:getPhoto()
         local rowId = publishedPhoto:getRemoteId()
         local identifier = Assets.identifier(photo)
+        Trace.log('reconcile.photo', function()
+            return {
+                collection = name,
+                photo = photo.localIdentifier,
+                asset = identifier,
+                named = rowId,
+                edited = publishedPhoto:getEditedFlag(),
+            }
+        end)
 
         if not identifier and rowId and rowId ~= '' then
             -- Published before the asset moved onto the photo, so adopt what the row holds.
@@ -534,14 +561,24 @@ function M.reconcile(collection, run)
     local function createAlbum()
         local ensured = Importer.ensureAlbum(name, nil)
         if ensured.status == Importer.STATUS_SUCCESS then
-            catalog:withWriteAccessDo('Record Photos album', function()
+            local finish = Trace.start('catalog.write',
+                { what = 'record album', collection = name, album = ensured.identifier })
+            local answer = catalog:withWriteAccessDo('Record Photos album', function()
                 collection:setRemoteId(ensured.identifier)
             end)
+            finish({ answer = answer })
         end
         return ensured
     end
 
     local albumIdentifier = collection:getRemoteId()
+    Trace.log('reconcile.collection', {
+        collection = name,
+        album = albumIdentifier,
+        adoptions = #adoptions,
+        repoints = #repoints,
+        superseded = superseded,
+    })
     if not albumIdentifier or albumIdentifier == '' then
         -- Never published, so there is no album to reconcile against yet.
         local ensured = createAlbum()

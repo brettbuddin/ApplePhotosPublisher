@@ -12,6 +12,7 @@ local LrTasks = import 'LrTasks'
 
 local pluginLoad = require 'PluginModuleLoader'
 local Importer = pluginLoad 'lib/Importer'
+local Trace = pluginLoad 'lib/Trace'
 local logger = pluginLoad 'lib/Logger'
 
 local M = {}
@@ -62,6 +63,7 @@ end
 --- @param gone table Set of identifiers that no longer need deleting
 --- @param failed table Array of identifiers that were not deleted
 local function update(catalog, gone, failed)
+    local finish = Trace.start('catalog.write', { what = 'update leftovers', failed = failed })
     local ok, outcome = LrTasks.pcall(function()
         return catalog:withPrivateWriteAccessDo(function()
             local identifiers, seen = {}, {}
@@ -82,6 +84,7 @@ local function update(catalog, gone, failed)
                 #identifiers > 0 and table.concat(identifiers, ' ') or nil)
         end, { timeout = WRITE_TIMEOUT })
     end)
+    finish({ answer = tostring(outcome), left = Trace.enabled() and M.list(catalog) or nil })
     if not ok or outcome == 'aborted' then
         logger:error('Could not update the list of copies left to delete'
             .. (#failed > 0 and (' (' .. table.concat(failed, ' ') .. ' were not deleted)') or '')
@@ -121,6 +124,8 @@ function M.delete(catalog, index, superseded)
         end
     end
 
+    Trace.log('leftovers.delete',
+        { superseded = superseded, recorded = recorded, deletions = deletions })
     if #deletions == 0 then
         return { status = Importer.STATUS_SUCCESS, deletedCount = 0, remaining = 0 }
     end

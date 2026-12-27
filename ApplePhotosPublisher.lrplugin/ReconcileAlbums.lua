@@ -24,6 +24,7 @@ local pluginLoad = require 'PluginModuleLoader'
 local Albums = pluginLoad 'lib/Albums'
 local Importer = pluginLoad 'lib/Importer'
 local Leftovers = pluginLoad 'lib/Leftovers'
+local Trace = pluginLoad 'lib/Trace'
 local logger = pluginLoad 'lib/Logger'
 
 --- Every collection this plugin publishes, across all of its services.
@@ -126,6 +127,9 @@ LrTasks.startAsyncTask(function()
         local run = {}
         for _, collection in ipairs(collections) do
             local result = Albums.reconcile(collection, run)
+            Trace.log('reconcile.result', function()
+                return { collection = collection:getName(), result = result }
+            end)
             -- Counted even when the rest failed, since the new album is in Photos either way.
             recreated = recreated + (result.recreated and 1 or 0)
             if result.status == Importer.STATUS_SUCCESS then

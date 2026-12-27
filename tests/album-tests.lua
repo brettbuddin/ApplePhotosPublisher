@@ -13,6 +13,11 @@ local stubs = {
         info = function(_, message) table.insert(logged, message) end,
         error = function(_, message) table.insert(logged, message) end,
     },
+    ['lib/Trace'] = {
+        enabled = function() return false end,
+        log = function() end,
+        start = function() return function() end end,
+    },
     ['lib/Time'] = { nowISO8601 = function() return '2026-11-08T12:00:00Z' end },
 }
 package.loaded.PluginModuleLoader = function(name)

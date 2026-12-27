@@ -109,6 +109,11 @@ local stubs = {
         return xml == '<success/>' and { status = 'success', identifier = 'alb-1' } or {}
     end },
     ['lib/Logger'] = { info = function() end, error = function() end },
+    ['lib/Trace'] = {
+        enabled = function() return false end,
+        log = function() end,
+        start = function() return function() end end,
+    },
 }
 package.loaded.PluginModuleLoader = function(name) return assert(stubs[name], name) end
 _PLUGIN = { path = '/plugin' }

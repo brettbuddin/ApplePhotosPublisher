@@ -1,17 +1,24 @@
 --[[
     Log File
 
-    Where the plugin's log is, and what keeps it from growing for as long as the plugin is
-    installed. Lightroom's logger adds to one file and never starts another.
+    Where the plugin's log is, what goes in it, and what keeps it from growing for as long as
+    the plugin is installed. Lightroom's logger adds to one file and never starts another.
 ]]
 
 local LrFileUtils = import 'LrFileUtils'
 local LrPathUtils = import 'LrPathUtils'
+local LrPrefs = import 'LrPrefs'
 
 local M = {}
 
 --- How large the log may be when the plugin loads before a new one is started.
 M.MAX_BYTES = 4 * 1024 * 1024
+
+--- The plugin preference that puts TRACE lines in the log.
+M.PREF_TRACE = 'traceLogging'
+
+--- Whether TRACE is on in the logger, or nil before the logger has been turned on.
+local tracing = nil
 
 --- @param name string A file in Lightroom's log folder
 --- @return string Its path
@@ -50,6 +57,30 @@ function M.startAgainWhenFull()
             LrFileUtils.move(M.path(), M.earlierPath())
         end
     end)
+end
+
+--- Turn the logger on, with TRACE only when the user has asked for it.
+---
+--- Safe to call as often as is useful: the logger is only touched when the setting changes.
+---
+--- @param logger LrLogger The plugin's logger
+--- @return boolean Whether TRACE is on
+function M.setLevels(logger)
+    local ok, wanted = pcall(function() return LrPrefs.prefsForPlugin()[M.PREF_TRACE] end)
+    local on = ok and wanted == true
+    if on ~= tracing then
+        -- A level that is left out is off.
+        logger:enable({
+            fatal = 'logfile',
+            error = 'logfile',
+            warn = 'logfile',
+            info = 'logfile',
+            debug = 'logfile',
+            trace = on and 'logfile' or nil,
+        })
+        tracing = on
+    end
+    return on
 end
 
 return M

@@ -13,9 +13,11 @@ local LrTasks = import 'LrTasks'
 local pluginLoad = require 'PluginModuleLoader'
 local Albums = pluginLoad 'lib/Albums'
 local Assets = pluginLoad 'lib/Assets'
+local Diagnostics = pluginLoad 'lib/Diagnostics'
 local Importer = pluginLoad 'lib/Importer'
 local Leftovers = pluginLoad 'lib/Leftovers'
 local Shell = pluginLoad 'lib/Shell'
+local Trace = pluginLoad 'lib/Trace'
 local logger = pluginLoad 'lib/Logger'
 
 --- Title of the dialog shown when Photos library access is missing.
@@ -525,6 +527,16 @@ function provider.processRenderedPhotos(functionContext, exportContext)
         logger:error('Found no published collections to index, so other collections cannot '
             .. 'be kept in step with this publish')
     end
+    Trace.log('publish', function()
+        return {
+            collection = localCollectionId,
+            name = collection and collection:getName(),
+            default = collection and Albums.isDefaultCollection(collection),
+            album = collection and collection:getRemoteId(),
+            photos = nPhotos,
+            leftovers = Leftovers.list(catalog),
+        }
+    end)
 
     -- Decide reuse before rendering begins, since skipRender is only honored until then.
     -- A photo whose asset is already current keeps it: re-importing would cost a render, an
@@ -534,14 +546,23 @@ function provider.processRenderedPhotos(functionContext, exportContext)
     -- Export has no collection to ask and no album to file into, so it always imports.
     local reuseByPhoto = {}
     if collection then
+        local photos = {}
         for _, rendition in exportContext.exportSession:renditions() do
             local photo = rendition.photo
+            table.insert(photos, photo)
             local identifier = Albums.lastKnownAsset(index, photo)
             if identifier and Albums.assetIsCurrent(index, photo) then
                 reuseByPhoto[photo.localIdentifier] = identifier
                 rendition:skipRender()
             end
         end
+        Diagnostics.tracePhotos('publish.photo', catalog, index, photos, function(photo)
+            return {
+                collection = localCollectionId,
+                lastKnown = Albums.lastKnownAsset(index, photo),
+                reuse = reuseByPhoto[photo.localIdentifier] ~= nil,
+            }
+        end)
     end
 
     -- Render Exports
@@ -581,6 +602,9 @@ function provider.processRenderedPhotos(functionContext, exportContext)
             end
         end
     end
+    Trace.log('publish.rendered', function()
+        return { ready = #renditions, of = nPhotos, canceled = progressScope:isCanceled() }
+    end)
     if #renditions == 0 or progressScope:isCanceled() then
         return
     end
@@ -676,6 +700,17 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
         albumIdentifier = collection:getRemoteId()
     end
 
+    Trace.log('removal', {
+        collection = localCollectionID,
+        album = albumIdentifier,
+        photos = #photoIDs,
+    })
+    --- Tell Lightroom that a photo is dealt with.
+    local function acknowledge(photoID)
+        Trace.log('removal.done', { collection = localCollectionID, photoID = photoID })
+        deletedCallback(photoID)
+    end
+
     local removals = newIdentifierList()
     local deletions = newIdentifierList()
     local forget = {}
@@ -683,6 +718,7 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
     local deleteAsset = {}
 
     for _, photoID in ipairs(photoIDs) do
+        Diagnostics.traceNamed('removal.photo', catalog, index, localCollectionID, photoID)
         local photo = Albums.photoFor(index, photoID)
         if photo and Albums.isPublishedElsewhere(index, photo, localCollectionID) then
             -- Both identifiers are offered: the album may hold the one this collection was
@@ -726,7 +762,7 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
         end
         -- Nothing to remove them from when there is no album, so acknowledge and move on.
         for _, photoID in ipairs(leaveAlbum) do
-            deletedCallback(photoID)
+            acknowledge(photoID)
         end
     end
 
@@ -737,7 +773,7 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
     if #deletions.order == 0 then
         -- The assets are already gone from Photos, so only Lightroom's side is left.
         for _, photoID in ipairs(deleteAsset) do
-            deletedCallback(photoID)
+            acknowledge(photoID)
         end
         return
     end
@@ -746,7 +782,7 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
     if deleteResult.status == Importer.STATUS_SUCCESS then
         tryBookkeeping('forget the deleted assets', Assets.forget, catalog, forget)
         for _, photoID in ipairs(deleteAsset) do
-            deletedCallback(photoID)
+            acknowledge(photoID)
         end
         logger:info('Deleted ' .. deleteResult.deletedCount .. ' photos')
     else
@@ -768,6 +804,7 @@ end
 --- @param publishSettings table Current publish settings
 --- @param info table Lifecycle info, including remoteId and the new name
 function provider.renamePublishedCollection(publishSettings, info)
+    Diagnostics.traceInfo('collection.rename', info)
     if not info.remoteId or info.remoteId == '' then
         -- Never published, so Photos has nothing under this name yet.
         return
@@ -801,6 +838,7 @@ end
 --- @param publishSettings table Current publish settings
 --- @param info table Lifecycle info, including remoteId
 function provider.deletePublishedCollection(publishSettings, info)
+    Diagnostics.traceInfo('collection.delete', info)
     local catalog = LrApplication.activeCatalog()
     local index = Albums.buildIndex(catalog)
 
@@ -824,6 +862,7 @@ function provider.deletePublishedCollection(publishSettings, info)
     local forget = {}
     local kept = 0
     for _, photoID in ipairs(info.photoIds) do
+        Diagnostics.traceNamed('collection.photo', catalog, index, localId, photoID)
         local photo = Albums.photoFor(index, photoID)
         if photo and Albums.isPublishedElsewhere(index, photo, localId) then
             -- Still published somewhere, so the asset stays and only loses this album,

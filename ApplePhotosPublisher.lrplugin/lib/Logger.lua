@@ -11,7 +11,8 @@
         logger:info('Message here')
         logger:error('Error details')
         logger:warn('Warning message')
-        logger:trace('Debug info')  -- Only shown if trace is enabled
+
+    For detail that is only worth having when looking into a problem, see Trace.lua.
 ]]
 
 local LrLogger = import 'LrLogger'
@@ -22,6 +23,6 @@ local LogFile = pluginLoad 'lib/LogFile'
 LogFile.startAgainWhenFull()
 
 local logger = LrLogger('ApplePhotosPublisher')
-logger:enable('logfile')
+LogFile.setLevels(logger)
 
 return logger

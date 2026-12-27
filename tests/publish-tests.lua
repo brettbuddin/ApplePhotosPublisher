@@ -78,7 +78,10 @@ modules.LrFileUtils = {
         end
     end,
 }
-modules.LrDate = { currentTime = function() return 'publish-tests' end }
+modules.LrDate = { currentTime = function() return 1000 end }
+modules.LrSystemInfo = { osVersion = function() return 'macOS' end }
+-- Everything here runs with tracing on, so that its lines are run too.
+modules.LrPrefs = { prefsForPlugin = function() return { traceLogging = true } end }
 modules.LrPathUtils = {
     child = function(parent, child) return parent .. '/' .. child end,
     getStandardFilePath = function() return '/tmp' end,
@@ -140,6 +143,7 @@ local duringDelete -- what else happens while a deletion waits on Photos and the
 local launchError -- raised by the launcher once the helper has run
 local helperFiles = {} -- every file the plugin has handed the helper
 local logLines = {}
+local traceLines = {}
 
 local function childText(node, name)
     for _, child in ipairs(node.children) do
@@ -221,6 +225,8 @@ local modulesByPath = {}
 modulesByPath['lib/Logger'] = {
     info = function(_, line) table.insert(logLines, line) end,
     error = function(_, line) table.insert(logLines, line) end,
+    trace = function(_, line) table.insert(traceLines, line) end,
+    enable = function() end,
 }
 modulesByPath['lib/Shell'] = {
     executeAppWithOutput = function(_, arguments)
