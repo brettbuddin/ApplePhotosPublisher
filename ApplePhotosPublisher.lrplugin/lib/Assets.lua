@@ -12,6 +12,11 @@
     about the same photo. Publishing replaced the asset and pointed only the collection being
     published at the replacement, so a photo published by two collections ended up with two
     assets, each collection sure it held the right one, and neither able to see the other.
+
+    Lightroom copies what is recorded here onto a virtual copy, which has no asset until it is
+    published itself. So the photo it was recorded for is recorded with it, and an identifier
+    that came from another photo does not count. `Albums.assetOf` is the one to ask when
+    deciding anything: it also settles the ones recorded before that was kept.
 ]]
 
 local pluginLoad = require 'PluginModuleLoader'
@@ -25,16 +30,61 @@ local M = {}
 M.PROP_IDENTIFIER = 'photosLocalIdentifier'
 --- Plugin metadata key for the last sync timestamp.
 M.PROP_SYNC_DATE = 'photosSyncDate'
+--- Plugin metadata key for the UUID of the photo the identifier was recorded for.
+M.PROP_OWNER = 'photosAssetOwner'
 
---- The asset this photo has in Apple Photos, or nil when it has none.
---- @param photo LrPhoto
---- @return string|nil
-function M.identifier(photo)
-    local value = photo:getPropertyForPlugin(_PLUGIN, M.PROP_IDENTIFIER)
-    if not value or value == '' then
+--- A plugin metadata value, treating empty as absent.
+local function property(photo, key)
+    local value = photo:getPropertyForPlugin(_PLUGIN, key)
+    if value == '' then
         return nil
     end
     return value
+end
+
+-- UUIDs already asked for, by localIdentifier. A photo keeps its UUID, and the plugin asks for
+-- the same ones several times over a publish.
+local uuids = {}
+
+local function uuidOf(photo)
+    local key = photo.localIdentifier
+    if not uuids[key] then
+        uuids[key] = photo:getRawMetadata('uuid')
+    end
+    return uuids[key]
+end
+
+--- What is recorded on a photo, whoever it was recorded for.
+--- @param photo LrPhoto
+--- @return string|nil The identifier
+--- @return string|nil The UUID of the photo it was recorded for, or nil from before that was kept
+function M.recorded(photo)
+    return property(photo, M.PROP_IDENTIFIER), property(photo, M.PROP_OWNER)
+end
+
+--- The asset recorded for this photo, or nil when it has none or only its master's.
+--- @param photo LrPhoto
+--- @return string|nil
+--- @return boolean Whether it is known to be this photo's own. It is not for an identifier from
+---     before the owner was kept, which a virtual copy may have been handed.
+function M.identifier(photo)
+    local identifier, owner = M.recorded(photo)
+    if not identifier or not owner then
+        return identifier, false
+    end
+    if owner ~= uuidOf(photo) then
+        return nil, false
+    end
+    return identifier, true
+end
+
+--- Whether a photo is a virtual copy or has any, so that what is recorded on it with no owner
+--- may be another photo's.
+--- @param photo LrPhoto
+--- @return boolean
+function M.hasCopies(photo)
+    return photo:getRawMetadata('isVirtualCopy') == true
+        or (photo:getRawMetadata('countVirtualCopies') or 0) > 0
 end
 
 --- Record the asset each of these photos now has, in one transaction.
@@ -53,7 +103,7 @@ end
 function M.record(catalog, updates)
     local pending = {}
     for _, update in ipairs(updates) do
-        if update.identifier and M.identifier(update.photo) ~= update.identifier then
+        if update.identifier and M.recorded(update.photo) ~= update.identifier then
             table.insert(pending, update)
         end
     end
@@ -65,16 +115,19 @@ function M.record(catalog, updates)
         Trace.log('asset.record', function()
             return {
                 photo = update.photo.localIdentifier,
-                from = M.identifier(update.photo),
+                from = M.recorded(update.photo),
                 to = update.identifier,
             }
         end)
+        -- Asked for ahead of the write, which should hold the catalog no longer than it must.
+        uuidOf(update.photo)
     end
 
     local now = Time.nowISO8601()
     Catalog.privateWrite(catalog, 'Record assets', function()
         for _, update in ipairs(pending) do
             update.photo:setPropertyForPlugin(_PLUGIN, M.PROP_IDENTIFIER, update.identifier)
+            update.photo:setPropertyForPlugin(_PLUGIN, M.PROP_OWNER, uuidOf(update.photo))
             update.photo:setPropertyForPlugin(_PLUGIN, M.PROP_SYNC_DATE, now)
         end
     end)
@@ -96,13 +149,14 @@ function M.forget(catalog, photos)
     end
     for _, photo in ipairs(photos) do
         Trace.log('asset.forget', function()
-            return { photo = photo.localIdentifier, from = M.identifier(photo) }
+            return { photo = photo.localIdentifier, from = M.recorded(photo) }
         end)
     end
 
     Catalog.privateWrite(catalog, 'Forget assets', function()
         for _, photo in ipairs(photos) do
             photo:setPropertyForPlugin(_PLUGIN, M.PROP_IDENTIFIER, nil)
+            photo:setPropertyForPlugin(_PLUGIN, M.PROP_OWNER, nil)
             photo:setPropertyForPlugin(_PLUGIN, M.PROP_SYNC_DATE, nil)
         end
     end)

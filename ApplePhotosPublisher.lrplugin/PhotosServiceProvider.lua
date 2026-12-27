@@ -757,7 +757,7 @@ function provider.deletePhotosFromPublishedCollection(publishSettings, photoIDs,
             -- Both identifiers are offered: the album may hold the one this collection was
             -- naming as well as the one the photo has.
             addIdentifier(removals, photoID)
-            addIdentifier(removals, Assets.identifier(photo))
+            addIdentifier(removals, Albums.assetOf(index, photo))
             table.insert(leaveAlbum, photoID)
         else
             if photo then

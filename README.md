@@ -48,6 +48,8 @@ A photo added to a second collection keeps the asset it already has rather than 
 
 Album deletion goes through the same macOS confirmation dialog as photo deletion, so deleting a collection asks before changing anything in Photos. Declining it leaves the album in place, and Lightroom offers to undo the change. If its photos have to be deleted too, macOS asks about those separately, after the album is gone.
 
+A virtual copy is published as a photo of its own, separate from the photo it was made from.
+
 ### Reconciling Albums
 
 Lightroom only reports what changed, so an album can drift out of step with its collection: one created for a collection whose photos were published earlier starts out empty, and editing an album directly in Photos is invisible to Lightroom.

@@ -54,7 +54,7 @@ doubles as the repair path for drift after the user edits an album in Photos.
 | --- | --- | --- |
 | Published collection | User album (`PHAssetCollectionTypeAlbum` / `AlbumRegular`) | collection `remoteId` |
 | Default collection | nothing; the photo is in the library, unfiled | n/a |
-| Photo | Asset | `photosLocalIdentifier` on the photo |
+| Photo | Asset | `photosLocalIdentifier` on the photo, with its owner in `photosAssetOwner` |
 | Published photo | the same asset | published photo `remoteId`, kept in step |
 
 Album and folder identifiers are PhotoKit `localIdentifier` values. They are recorded with
@@ -119,8 +119,27 @@ What follows from keying on the photo instead:
   identifier lives on the photo, and the helper only ever works on the system photo library, so
   two services really are two views of the same place.
 
-An asset two photos publish is never deleted, which is what keeps a virtual copy from taking
-its master's asset with it.
+An asset two photos publish is never deleted.
+
+### Virtual copies
+
+Lightroom copies a photo's plugin metadata onto a virtual copy of it, `photosLocalIdentifier`
+included. The copy has no asset until it is published itself, and taking the master's for its
+own would give the copy the master's albums and then delete the master's asset. The rule above
+does not prevent that when the master was only exported, since no collection names its asset.
+
+So the photo an identifier was recorded for is recorded with it, as its UUID in
+`photosAssetOwner`. A master and its copy have different UUIDs, and an identifier with another
+photo's UUID does not count. The copy is published as a photo of its own.
+
+Identifiers recorded before the owner was kept have none. `Albums.assetOf` takes one for the
+photo's own when a collection publishes the photo as that asset, or when the photo is not a
+virtual copy and has none. Otherwise it is ignored: the photo gets a new asset on its next
+publish and the old one stays in Photos. That is one possible duplicate, in place of possibly
+deleting another photo's asset.
+
+Nothing goes through the catalog adding owners. A photo gets one when its asset next changes.
+Writing to every published photo could have Lightroom ask for all of them to be published again.
 
 ### The one case that needs two publishes
 

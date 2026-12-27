@@ -112,7 +112,14 @@ local nextId = 0
 local function newPhoto(asset, uuid, master)
     nextId = nextId + 1
     local photo = { localIdentifier = nextId, asset = asset, uuid = uuid, master = master }
-    function photo:getPropertyForPlugin() return self.asset end
+    -- As Lightroom has it: a virtual copy is handed what is recorded on its master.
+    local owner = asset and (master and master.uuid or uuid)
+    function photo:getPropertyForPlugin(_, key)
+        return ({ photosLocalIdentifier = self.asset, photosAssetOwner = owner })[key]
+    end
+    function photo:getRawMetadata(key)
+        return ({ uuid = self.uuid, isVirtualCopy = self.master ~= nil, countVirtualCopies = 0 })[key]
+    end
     return photo
 end
 local function newPublishedPhoto(photo, remoteId, edited)
@@ -178,23 +185,23 @@ local masterFields = '"master":{"asset":"asset-1","photo":' .. masterId
 Diagnostics.tracePhotos('publish.photo', catalog, index, { copy, master }, function(photo)
     return { reuse = photo == master }
 end)
-assert(last('publish.photo') == 'publish.photo {"asset":"asset-1",' .. familyEntry .. ',"photo":'
+assert(last('publish.photo') == 'publish.photo {"asset":"asset-1",' .. familyEntry .. ',"owner":"UUID-MASTER","photo":'
     .. masterId .. ',"reuse":true,"uuid":"UUID-MASTER","virtualCopy":false}', last('publish.photo'))
 assert(lines[#lines - 1] == 'publish.photo {"asset":"asset-1","entries":[],' .. masterFields
-    .. ',"photo":' .. copy.localIdentifier .. ',"reuse":false,"uuid":"UUID-COPY","virtualCopy":true}',
+    .. ',"owner":"UUID-MASTER","photo":' .. copy.localIdentifier .. ',"reuse":false,"uuid":"UUID-COPY","virtualCopy":true}',
     lines[#lines - 1])
 
 -- A catalog that cannot be asked about its photos costs those fields, not the line.
 local batch = catalog.batchGetRawMetadata
 catalog.batchGetRawMetadata = function() error('not in a task') end
 Diagnostics.tracePhotos('publish.photo', catalog, index, { master })
-assert(last('publish.photo') == 'publish.photo {"asset":"asset-1",' .. familyEntry .. ',"photo":'
+assert(last('publish.photo') == 'publish.photo {"asset":"asset-1",' .. familyEntry .. ',"owner":"UUID-MASTER","photo":'
     .. masterId .. '}', last('publish.photo'))
 catalog.batchGetRawMetadata = batch
 
 -- An identifier Lightroom named, and one that nothing in the catalog has.
 Diagnostics.traceNamed('removal.photo', catalog, index, familyId, 'asset-1')
-has(last('removal.photo'), '"elsewhere":false,' .. familyEntry .. ',"photo":' .. masterId
+has(last('removal.photo'), '"elsewhere":false,' .. familyEntry .. ',"owner":"UUID-MASTER","photo":' .. masterId
     .. ',"photoID":"asset-1"')
 Diagnostics.traceNamed('removal.photo', catalog, index, familyId, 'gone')
 assert(last('removal.photo') == 'removal.photo {"collection":' .. familyId .. ',"photoID":"gone"}')
@@ -229,9 +236,10 @@ assert(last('snapshot', report) == 'snapshot {"leftovers":["old-1","old-2"],"lig
 assert(last('snapshot.collection', report) == 'snapshot.collection {"album":"album-1","collection":'
     .. familyId .. ',"default":false,"name":"Family \\"2026\\"","published":1,"service":"Apple Photos",'
     .. '"smart":false,"waiting":[' .. waiting.localIdentifier .. ']}', last('snapshot.collection', report))
-has(last('snapshot.published', report), familyEntry .. ',"photo":' .. masterId)
+has(last('snapshot.published', report), familyEntry .. ',"owner":"UUID-MASTER","photo":' .. masterId)
 has(last('snapshot.unpublished', report), '"asset":"asset-9"')
-has(report, 'snapshot.unpublished {"asset":"asset-1","entries":[],' .. masterFields .. ',"photo":'
+has(report, 'snapshot.unpublished {"asset":"asset-1","entries":[],' .. masterFields
+    .. ',"owner":"UUID-MASTER","photo":'
     .. copy.localIdentifier)
 -- A copy that carries no identifier, which nothing else would have mentioned.
 assert(last('snapshot.selected', report) == 'snapshot.selected {"entries":[],' .. masterFields

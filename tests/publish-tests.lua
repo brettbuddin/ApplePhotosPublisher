@@ -344,10 +344,31 @@ end
 
 local function newPhoto(identifier)
     local photo = { localIdentifier = newId(), properties = { photosLocalIdentifier = identifier } }
+    photo.properties.photosAssetOwner = identifier and 'UUID-' .. photo.localIdentifier
+    function photo:getRawMetadata(key)
+        return ({ uuid = 'UUID-' .. self.localIdentifier, isVirtualCopy = self.master ~= nil,
+            countVirtualCopies = self.copies or 0 })[key]
+    end
     function photo:getFormattedMetadata() return 'IMG_' .. self.localIdentifier end
     function photo:getPropertyForPlugin(_, key) return self.properties[key] end
     function photo:setPropertyForPlugin(_, key, value) self.properties[key] = value end
     return yielding('photo', photo)
+end
+
+--- A photo as it was published before the owner of an identifier was recorded.
+local function newOldPhoto(identifier)
+    local photo = newPhoto(identifier)
+    photo.properties.photosAssetOwner = nil
+    return photo
+end
+
+--- A virtual copy, which Lightroom hands everything recorded on its master.
+local function newVirtualCopy(master)
+    local photo = newPhoto()
+    for key, value in pairs(master.properties) do photo.properties[key] = value end
+    photo.master = master
+    master.copies = (master.copies or 0) + 1
+    return photo
 end
 
 local function newPublishedPhoto(photo, remoteId)
@@ -1224,6 +1245,94 @@ do
     assert(Assets.identifier(photo) == again.recorded and not library[result.recorded])
 end
 print('PASS: a photo is written before the collection is told')
+
+-- A virtual copy starts with what is recorded on its master, and is a photo of its own all the
+-- same. Publishing it takes nothing from the master's asset: not its albums, and not the asset,
+-- which goes for a master that was only exported too, with no collection to speak for it.
+for _, exported in ipairs({ false, true }) do
+    library = { original = true }
+    memberships = { original = { ['by-hand'] = true, ['a-album'] = not exported or nil } }
+    local master = newPhoto('original')
+    local row = newPublishedPhoto(master, 'original')
+    local a = newCollection('A', exported and {} or { row }, 'a-album')
+    local inB = {}
+    local b = newCollection('B', inB, 'b-album')
+    newCatalog({ a, b })
+    local copy = newVirtualCopy(master)
+    local first = publish(b, { copy })[1]
+    assert(not first.failure and not first.skipped and first.recorded ~= 'original')
+    assert(memberships[first.recorded]['b-album'] and not memberships[first.recorded]['by-hand']
+        and not memberships[first.recorded]['a-album'], 'it joins its own album and no other')
+    assert(library.original and memberships.original['by-hand'])
+    assert(#commands == 1 and commands[1]:find('^import'), table.concat(commands, '|'))
+    assert(Assets.identifier(master) == 'original' and row.remoteId == 'original' and not row.edited)
+    assert(Assets.identifier(copy) == first.recorded, 'and from here on it has one of its own')
+
+    -- Editing the copy replaces the copy's.
+    inB[1] = newPublishedPhoto(copy, first.recorded)
+    inB[1].edited = true
+    local second = publish(b, { copy })[1]
+    assert(not library[first.recorded] and library[second.recorded] and library.original)
+    inB[1].remoteId, inB[1].edited = second.recorded, false
+
+    -- Taking it out again deletes the copy's.
+    local done = {}
+    provider.deletePhotosFromPublishedCollection({}, { second.recorded },
+        function(id) table.insert(done, id) end, b.localIdentifier)
+    assert(#done == 1 and not library[second.recorded] and library.original)
+    assert(Assets.recorded(copy) == nil and copy.properties.photosAssetOwner == nil)
+end
+
+-- A master published again after it was copied has moved on, and the copy still holds what it
+-- was handed. That is no more the copy's than it was.
+do
+    library, memberships = { original = true }, { original = { ['by-hand'] = true } }
+    local master = newPhoto('original')
+    local row = newPublishedPhoto(master, 'original')
+    local a, b = newCollection('A', { row }, 'a-album'), newCollection('B', {}, 'b-album')
+    newCatalog({ a, b })
+    local copy = newVirtualCopy(master)
+    row.edited = true
+    deleteFailure = 'USER_CANCELLED'
+    row.remoteId = publish(a, { master })[1].recorded
+    deleteFailure = nil
+    assert(library.original and catalog.leftoverCopies == 'original')
+    local first = publish(b, { copy })[1]
+    assert(library[first.recorded] and not memberships[first.recorded]['by-hand'])
+    assert(Assets.identifier(copy) == first.recorded and Assets.identifier(master) == row.remoteId)
+end
+print('PASS: a virtual copy is published as a photo of its own')
+
+-- A catalog from before owners were recorded. A photo its collection vouches for, and one that
+-- was never copied, are replaced as they always were, and get an owner as they are.
+do
+    library = { vouched = true, plain = true, unsure = true }
+    memberships = { vouched = { ['by-hand'] = true }, plain = {}, unsure = {} }
+    local vouched, plain, unsure = newOldPhoto('vouched'), newOldPhoto('plain'), newOldPhoto('unsure')
+    vouched.copies, unsure.copies = 1, 1
+    local vouchedRow = newPublishedPhoto(vouched, 'vouched')
+    vouchedRow.edited = true
+    local old = newCollection('Old', { vouchedRow }, 'old-album')
+    newCatalog({ old })
+    local done = publish(old, { vouched, plain, unsure })
+    for i, photo in ipairs({ vouched, plain, unsure }) do
+        assert(not done[i].failure and Assets.identifier(photo) == done[i].recorded)
+        assert(select(2, Assets.identifier(photo)), 'its owner is recorded with it')
+    end
+    assert(memberships[done[1].recorded]['by-hand'] and not library.vouched and not library.plain)
+    assert(library.unsure, 'one that may be a virtual copy\'s is left in Photos')
+
+    -- Reconciling has no asset to change, so it writes nothing to the photos. A write to each
+    -- of them could have Lightroom ask for the whole catalog to be published again.
+    library = { still = true }
+    local still = newOldPhoto('still')
+    newCatalog({ newCollection('Still', { newPublishedPhoto(still, 'still') }, 'still-album') })
+    catalog.busy = 'for good'
+    dofile(ROOT .. 'ReconcileAlbums.lua')
+    assert(dialogs[#dialogs] == 'Albums reconciled', dialogText)
+    assert(still.properties.photosAssetOwner == nil and Assets.identifier(still) == 'still')
+end
+print('PASS: identifiers from before owners were recorded are kept where they are certain')
 
 -- Reconciling with the catalog busy is a failure for each collection that needed a write, in
 -- the summary with the rest, and no more than one album is made for each.

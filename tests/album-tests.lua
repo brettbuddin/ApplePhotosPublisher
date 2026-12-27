@@ -67,10 +67,15 @@ local nextPhotoId = 0
 local function newPhoto(identifier)
     nextPhotoId = nextPhotoId + 1
     local photo = { localIdentifier = nextPhotoId, properties = {} }
+    function photo:getRawMetadata(key)
+        return ({ uuid = 'UUID-' .. self.localIdentifier, isVirtualCopy = self.master ~= nil,
+            countVirtualCopies = self.copies or 0 })[key]
+    end
     function photo:getPropertyForPlugin(_, key) return self.properties[key] end
     function photo:setPropertyForPlugin(_, key, value) self.properties[key] = value end
     if identifier then
         photo.properties[Assets.PROP_IDENTIFIER] = identifier
+        photo.properties[Assets.PROP_OWNER] = 'UUID-' .. photo.localIdentifier
     end
     return photo
 end
@@ -230,6 +235,33 @@ local sharedIndex = Albums.buildIndex(sharedCatalog)
 assert(#Albums.supersededAssets(sharedIndex, shared, 'fresh/L0/001') == 0)
 print('PASS: an asset two photos publish is left alone')
 
+-- Lightroom hands a virtual copy what is recorded on its master. Exporting the copy asks the
+-- same two questions a publish does, with no collection to vouch for either photo.
+do
+    local master = newPhoto('master/L0/001')
+    local copy = newPhoto('master/L0/001')
+    copy.master, master.copies = master, 1
+    copy.properties[Assets.PROP_OWNER] = master.properties[Assets.PROP_OWNER]
+    local index = Albums.buildIndex(newCatalog({}))
+    assert(Albums.assetOf(index, copy) == nil and Albums.lastKnownAsset(index, copy) == nil)
+    assert(#Albums.supersededAssets(index, copy, 'fresh/L0/001') == 0, 'it is not the copy\'s to delete')
+    assert(Albums.assetOf(index, master) == 'master/L0/001')
+    assert(Albums.supersededAssets(index, master, 'fresh/L0/001')[1] == 'master/L0/001')
+
+    -- From before owners were recorded, neither can be sure whose it is.
+    master.properties[Assets.PROP_OWNER], copy.properties[Assets.PROP_OWNER] = nil, nil
+    assert(Albums.assetOf(index, copy) == nil and Albums.assetOf(index, master) == nil)
+    -- A photo that never had a virtual copy was handed nothing.
+    master.copies = 0
+    assert(Albums.assetOf(index, master) == 'master/L0/001')
+    -- And a collection publishing it as that asset settles it for the one it publishes.
+    master.copies = 1
+    index = Albums.buildIndex(newCatalog({
+        newCollection('Trip', { newPublishedPhoto(master, 'master/L0/001') }) }))
+    assert(Albums.assetOf(index, master) == 'master/L0/001' and Albums.assetOf(index, copy) == nil)
+end
+print('PASS: a virtual copy does not take its master\'s asset for its own')
+
 -- Re-pointing writes through the ordinary gate, in one transaction, and clears the flag it
 -- would otherwise leave asking to republish work that is already done.
 fixture = splitFixture()
@@ -265,13 +297,14 @@ assert(Assets.record(catalog, {
 assert(catalog.privateWrites == 1 and catalog.publicWrites == 0)
 assert(Assets.identifier(first) == 'fresh/L0/001')
 assert(first.properties[Assets.PROP_SYNC_DATE] == '2026-11-08T12:00:00Z')
+assert(first.properties[Assets.PROP_OWNER] == 'UUID-' .. first.localIdentifier)
 assert(second.properties[Assets.PROP_SYNC_DATE] == nil, 'unchanged photos stay untouched')
 assert(Assets.record(catalog, { { photo = first, identifier = 'fresh/L0/001' } }) == 0)
 assert(catalog.privateWrites == 1)
 
 assert(Assets.forget(catalog, { first }) == 1)
 assert(Assets.identifier(first) == nil)
-assert(first.properties[Assets.PROP_SYNC_DATE] == nil)
+assert(first.properties[Assets.PROP_SYNC_DATE] == nil and first.properties[Assets.PROP_OWNER] == nil)
 assert(Assets.forget(catalog, {}) == 0)
 assert(catalog.privateWrites == 2)
 print('PASS: the asset on a photo is written privately, and only when it changes')

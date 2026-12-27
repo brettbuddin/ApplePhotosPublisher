@@ -42,8 +42,8 @@ end
 
 --- What Lightroom knows about photos beyond the plugin's own fields.
 ---
---- A virtual copy can start with its master's plug-in metadata, so two photos can name one
---- asset. The UUID and the master are what could tell them apart.
+--- A virtual copy starts with its master's plug-in metadata, so two photos can name one asset.
+--- The UUID against the recorded owner is what tells them apart.
 ---
 --- @param catalog LrCatalog The active catalog
 --- @param photos table Array of LrPhoto
@@ -79,7 +79,9 @@ local function describe(catalog, index, photos)
 
     local lines = {}
     for _, photo in ipairs(photos) do
-        local line = { photo = photo.localIdentifier, asset = Assets.identifier(photo), entries = {} }
+        -- As recorded, since what the plugin makes of it can be told from the rest of the line.
+        local asset, owner = Assets.recorded(photo)
+        local line = { photo = photo.localIdentifier, asset = asset, owner = owner, entries = {} }
         for _, entry in ipairs(Albums.entries(index, photo)) do
             table.insert(line.entries, {
                 collection = entry.collection.localIdentifier,
@@ -94,7 +96,7 @@ local function describe(catalog, index, photos)
         if master then
             line.master = {
                 photo = master.localIdentifier,
-                asset = Assets.identifier(master),
+                asset = (Assets.recorded(master)),
                 uuid = (knownMasters[master] or {}).uuid,
                 published = #Albums.entries(index, master) > 0,
             }

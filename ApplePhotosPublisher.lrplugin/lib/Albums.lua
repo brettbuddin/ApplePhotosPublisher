@@ -181,6 +181,41 @@ function M.isPublishedElsewhere(index, photo, excludeLocalId)
     return false
 end
 
+-- Photos whose identifier was not taken for their own, so that each is said once.
+local doubted = {}
+
+--- The asset this photo has in Apple Photos, or nil when it has none of its own.
+---
+--- Settles the one thing the photo cannot say: whose an identifier is that was recorded before
+--- its owner was. A collection publishing this photo as that asset vouches for it. So does the
+--- photo having no virtual copies and not being one, since it was then handed nothing. Left
+--- with neither, it does not count. That can leave an old copy behind in Photos, where the
+--- other mistake would be to delete another photo's.
+---
+--- @param index table An index from `buildIndex`
+--- @param photo LrPhoto
+--- @return string|nil
+function M.assetOf(index, photo)
+    local identifier, own = Assets.identifier(photo)
+    if not identifier or own then
+        return identifier
+    end
+    for _, entry in ipairs(M.entries(index, photo)) do
+        if entry.remoteId == identifier then
+            return identifier
+        end
+    end
+    if Assets.hasCopies(photo) then
+        if not doubted[photo.localIdentifier] then
+            doubted[photo.localIdentifier] = true
+            logger:info('Ignoring ' .. identifier .. ' on photo ' .. photo.localIdentifier
+                .. ', which may belong to its master or a virtual copy of it')
+        end
+        return nil
+    end
+    return identifier
+end
+
 --- The asset the plugin last knew this photo by.
 ---
 --- The identifier on the photo, falling back to whatever its collections hold. The fallback is
@@ -192,7 +227,7 @@ end
 --- @param photo LrPhoto
 --- @return string|nil
 function M.lastKnownAsset(index, photo)
-    local identifier = Assets.identifier(photo)
+    local identifier = M.assetOf(index, photo)
     if identifier then
         return identifier
     end
@@ -281,7 +316,7 @@ function M.supersededAssets(index, photo, identifier)
         table.insert(superseded, remoteId)
     end
 
-    consider(Assets.identifier(photo))
+    consider(M.assetOf(index, photo))
     for _, entry in ipairs(M.entries(index, photo)) do
         consider(entry.remoteId)
     end
@@ -571,7 +606,7 @@ function M.reconcile(collection, run)
     for _, publishedPhoto in ipairs(collection:getPublishedPhotos()) do
         local photo = publishedPhoto:getPhoto()
         local rowId = publishedPhoto:getRemoteId()
-        local identifier = Assets.identifier(photo)
+        local identifier = M.assetOf(index, photo)
         Trace.log('reconcile.photo', function()
             return {
                 collection = name,
@@ -583,7 +618,8 @@ function M.reconcile(collection, run)
         end)
 
         if not identifier and rowId and rowId ~= '' then
-            -- Published before the asset moved onto the photo, so go by what the row holds.
+            -- Published before the asset moved onto the photo, or holding only its master's, so
+            -- go by what the row holds.
             identifier = rowId
         end
 
@@ -699,7 +735,7 @@ function M.reconcile(collection, run)
 
         -- With no copy left there is nothing to put in place of what the catalog has.
         if place.identifier then
-            if Assets.identifier(photo) ~= place.identifier then
+            if Assets.recorded(photo) ~= place.identifier then
                 table.insert(adoptions, { photo = photo, identifier = place.identifier })
             end
             for _, entry in ipairs(M.staleEntries(index, photo, place.identifier, nil)) do
