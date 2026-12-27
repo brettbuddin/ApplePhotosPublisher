@@ -10,7 +10,7 @@
     each photo is stored as plugin metadata in the Lightroom catalog.
 
     Author: Brett Buddin <brett@buddin.org>
-    Version: 1.1.1
+    Version: 1.2.0
 ]]
 
 return {
@@ -47,7 +47,7 @@ return {
 
     VERSION = {
         major = 1,
-        minor = 1,
-        revision = 1,
+        minor = 2,
+        revision = 0,
     },
 }
